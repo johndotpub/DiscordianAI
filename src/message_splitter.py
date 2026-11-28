@@ -1729,10 +1729,11 @@ def sanitize_model_output(text: str, citations: dict[str, str] | None = None) ->
     its content.
     Inside those regions nothing is rewritten. Everywhere else the parser's
     inline links, images, and autolinks are replaced with their label text,
-    and three catch-all passes then break ``](``, add a zero-width space after
-    every ``://``, and separate ``<`` from a following URL scheme. The passes
-    are linear, need no fixed-point loop, and do not depend on a parse, so
-    nesting or a construct the parser misses cannot leave a live link.
+    and the catch-all passes then break ``](``, break definition-shaped
+    ``]:`` destinations, add a zero-width space after every ``://`` and bare
+    ``www.`` address, and separate ``<`` from a following URL scheme. The
+    passes are linear, need no fixed-point loop, and do not depend on a parse,
+    so nesting or a construct the parser misses cannot leave a live link.
 
     A link or bare URL that exactly matches a trusted citation URL is left
     clickable. Definition-shaped lines such as ``[label]: destination`` stay
