@@ -18,20 +18,19 @@ from .truncation import truncate_with_notice
 _EMBED_TRUNCATION_MARKER = "..."
 
 
-def clamp_embed_description(text: str, limit: int = EMBED_LIMIT) -> str:
+def clamp_embed_description(text: str) -> str:
     """Clamp an embed description to Discord's hard character limit.
 
     Args:
         text: Rendered embed description.
-        limit: Maximum number of characters allowed; defaults to ``EMBED_LIMIT``.
 
     Returns:
         The original text when it fits, otherwise a prefix ending with the
         existing ellipsis marker.
     """
-    if len(text) <= limit:
+    if len(text) <= EMBED_LIMIT:
         return text
-    available = max(0, limit - len(_EMBED_TRUNCATION_MARKER))
+    available = EMBED_LIMIT - len(_EMBED_TRUNCATION_MARKER)
     return truncate_with_notice(text, available, _EMBED_TRUNCATION_MARKER)[0]
 
 
@@ -85,14 +84,16 @@ class CitationEmbedFormatter:
         # Discord embed description has a character limit
         was_truncated = original_formatted_length > EMBED_LIMIT
         if was_truncated:
-            formatted_content, _ = truncate_with_notice(formatted_content, EMBED_SAFE_LIMIT, "...")
+            formatted_content, _ = truncate_with_notice(
+                formatted_content, EMBED_SAFE_LIMIT, _EMBED_TRUNCATION_MARKER
+            )
             self.logger.warning(
                 "Embed description truncated from %d to %d chars",
                 original_formatted_length,
                 EMBED_SAFE_LIMIT,
             )
 
-        embed.description = clamp_embed_description(formatted_content)
+        embed.description = formatted_content
 
         # Add footer if provided
         if footer_text:

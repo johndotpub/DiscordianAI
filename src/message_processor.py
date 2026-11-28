@@ -16,7 +16,7 @@ from .config import (
     DEFAULT_VISION_MAX_BYTES,
     DEFAULT_VISION_MAX_IMAGES,
     DEFAULT_VISION_TOKEN_ESTIMATE,
-    get_error_messages,
+    ERROR_MESSAGES,
 )
 from .conversation_manager import (
     MAX_CONSECUTIVE_BOT_TURNS,
@@ -29,8 +29,6 @@ from .message_splitter import send_formatted_message
 from .models import AIClients, AIConfig, AIRequest, OpenAIConfig, PerplexityConfig
 from .rate_limits import check_rate_limit
 from .smart_orchestrator import get_smart_response
-
-ERROR_MESSAGES = get_error_messages()
 
 
 def _token_limits(
@@ -45,89 +43,30 @@ def _token_limits(
     return config, input_tokens, context_window
 
 
-def _shared_limit(
+def _perplexity_limit(  # noqa: PLR0913, PLR0917 - one table row of key/default pairs
     deps: dict[str, Any] | Any,
     config: dict[str, Any],
-    key: str,
-    default: int,
-) -> tuple[Any, bool]:
-    """Return a shared limit and whether the operator changed it.
-
-    Loaded configs always carry a value, so a value different from the
-    documented default is the only signal that the operator set it. An
-    explicit value equal to the default cannot lower the Perplexity budget,
-    so it needs no separate provenance flag.
-    """
-    if key in config:
-        value = config.get(key)
-        return value, value is not None and value != default
-    value = deps.get(key)
-    if value is None:
-        return default, False
-    return value, value != default
-
-
-def _cap_to_shared(
-    own_value: Any,
-    own_setting: str,
-    shared_value: Any,
-    shared_setting: str,
-    was_set: bool,
+    own_key: str,
+    own_default: int,
+    shared_key: str,
+    shared_default: int,
 ) -> tuple[Any, str]:
-    """Return the effective limit and the key that supplied it."""
-    if was_set and int(shared_value) < int(own_value):
-        return int(shared_value), shared_setting
-    return own_value, own_setting
+    """Return the Perplexity limit and the key that supplied it.
 
-
-def _perplexity_token_limits(
-    deps: dict[str, Any] | Any,
-    config: dict[str, Any],
-) -> tuple[int, int, str, str]:
-    """Return the Sonar prompt budget, context window, and their setting names.
-
-    The provider-specific keys stay authoritative unless the operator
+    The provider-specific key stays authoritative unless the operator
     explicitly lowered the shared chat budget, in which case the smaller of
-    the two values applies. This keeps an existing `INPUT_TOKENS` or
-    `CONTEXT_WINDOW` limit effective for Perplexity prompts, and the returned
-    names keep a budget warning pointed at the key that actually supplied the
-    effective value.
+    the two values applies. Loaded configs always carry a value, so a shared
+    value different from the documented default is the only signal that the
+    operator set it; an explicit value equal to the default cannot lower the
+    Perplexity budget. The returned name keeps a budget warning pointed at the
+    key that actually supplied the effective value.
     """
-    input_tokens = config.get(
-        "PERPLEXITY_INPUT_TOKENS",
-        deps.get("PERPLEXITY_INPUT_TOKENS", DEFAULT_PERPLEXITY_INPUT_TOKENS),
-    )
-    context_window = config.get(
-        "PERPLEXITY_CONTEXT_WINDOW",
-        deps.get("PERPLEXITY_CONTEXT_WINDOW", DEFAULT_PERPLEXITY_CONTEXT_WINDOW),
-    )
-    shared_input, input_was_set = _shared_limit(
-        deps,
-        config,
-        "INPUT_TOKENS",
-        DEFAULT_INPUT_TOKENS,
-    )
-    shared_context, context_was_set = _shared_limit(
-        deps,
-        config,
-        "CONTEXT_WINDOW",
-        DEFAULT_CONTEXT_WINDOW,
-    )
-    effective_input, input_setting = _cap_to_shared(
-        input_tokens,
-        "PERPLEXITY_INPUT_TOKENS",
-        shared_input,
-        "INPUT_TOKENS",
-        input_was_set,
-    )
-    effective_context, context_setting = _cap_to_shared(
-        context_window,
-        "PERPLEXITY_CONTEXT_WINDOW",
-        shared_context,
-        "CONTEXT_WINDOW",
-        context_was_set,
-    )
-    return effective_input, effective_context, input_setting, context_setting
+    own_value = config.get(own_key, deps.get(own_key, own_default))
+    shared_value = config.get(shared_key) if shared_key in config else deps.get(shared_key)
+    shared_was_set = shared_value is not None and shared_value != shared_default
+    if shared_was_set and int(shared_value) < int(own_value):
+        return int(shared_value), shared_key
+    return own_value, own_key
 
 
 def _perplexity_output_tokens(deps: dict[str, Any] | Any, config: dict[str, Any]) -> int:
@@ -146,8 +85,21 @@ def _perplexity_service_config(
     model: str,
 ) -> PerplexityConfig:
     """Build the Perplexity config with its own Sonar budget."""
-    input_tokens, context_window, input_setting, context_setting = _perplexity_token_limits(
-        deps, config
+    input_tokens, input_setting = _perplexity_limit(
+        deps,
+        config,
+        "PERPLEXITY_INPUT_TOKENS",
+        DEFAULT_PERPLEXITY_INPUT_TOKENS,
+        "INPUT_TOKENS",
+        DEFAULT_INPUT_TOKENS,
+    )
+    context_window, context_setting = _perplexity_limit(
+        deps,
+        config,
+        "PERPLEXITY_CONTEXT_WINDOW",
+        DEFAULT_PERPLEXITY_CONTEXT_WINDOW,
+        "CONTEXT_WINDOW",
+        DEFAULT_CONTEXT_WINDOW,
     )
     return PerplexityConfig(
         model=model,
