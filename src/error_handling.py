@@ -221,6 +221,7 @@ class CircuitBreaker:
             "consecutive_failures": self.failure_count,
             "last_failure_time": self.last_failure_time,
             "last_success_time": self.last_success_time,
+            "timeout": self.timeout,
         }
 
 
@@ -243,14 +244,6 @@ def get_circuit_breaker_states() -> dict[str, dict[str, Any]]:
     return {
         provider: breaker.snapshot() for provider, breaker in PROVIDER_CIRCUIT_BREAKERS.items()
     }
-
-
-def get_circuit_breaker_timeout(provider: str) -> float:
-    """Return the recovery timeout for a provider's shared breaker, in seconds."""
-    breaker = PROVIDER_CIRCUIT_BREAKERS.get(provider)
-    if breaker is None:
-        return float(DEFAULT_CIRCUIT_BREAKER_TIMEOUT)
-    return float(breaker.timeout)
 
 
 RetryPredicate = Callable[[ErrorDetails, Exception], bool]

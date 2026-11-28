@@ -6,7 +6,6 @@ snapshot must not be reported as a provider failure.
 
 from contextlib import contextmanager
 import logging
-import sys
 from unittest.mock import patch
 
 import pytest
@@ -148,43 +147,7 @@ async def test_disable_keeps_first_reason_and_start_stays_disabled(caplog):
         await server.start()
 
     runner_class.assert_not_called()
-    assert server._task is None
     assert server._server is None
-
-
-@pytest.mark.asyncio
-async def test_missing_aiohttp_disables_the_endpoint_without_raising():
-    """A missing optional dependency leaves the bot running with no endpoint."""
-    deps = _deps()
-    server = HealthServer(deps, port=0)
-
-    with patch.dict(sys.modules, {"aiohttp": None}):
-        await server.start()
-
-    assert server._disabled_reason == "aiohttp is not installed"
-    assert server._task is None
-    assert server._server is None
-    assert deps["bot"].is_ready() is True
-    assert deps["bot"].close.call_count == 0
-
-
-@pytest.mark.asyncio
-async def test_startup_system_exit_disables_the_endpoint_without_raising():
-    """A startup SystemExit is contained and its exit status is reported."""
-    deps = _deps()
-    fake_runner = FakeAppRunner()
-    fake_site = FakeSite()
-    fake_site.start_error = SystemExit(2)
-
-    with _patch_server(fake_runner, fake_site):
-        server = HealthServer(deps, port=0)
-        await server.start()
-
-    assert server._disabled_reason == "aiohttp startup exited with status 2"
-    assert server._task is None
-    assert fake_runner.cleanup_calls == 1
-    assert deps["bot"].is_ready() is True
-    assert deps["bot"].close.call_count == 0
 
 
 @pytest.mark.asyncio
@@ -202,29 +165,11 @@ async def test_startup_exception_logs_only_the_class(caplog):
             await server.start()
 
     assert server._disabled_reason == "RuntimeError"
-    assert server._task is None
+    assert server._server is None
     assert fake_runner.cleanup_calls == 1
     assert marker not in caplog.text, "raw exception text reached a log record"
     assert deps["bot"].is_ready() is True
     assert deps["bot"].close.call_count == 0
-
-
-@pytest.mark.asyncio
-async def test_startup_without_a_listening_site_disables_the_endpoint():
-    """A server that never reports a listening socket is disabled instead of trusted."""
-    deps = _deps()
-    fake_runner = FakeAppRunner()
-    fake_runner.report_no_listener()
-    fake_site = FakeSite()
-
-    with _patch_server(fake_runner, fake_site):
-        server = HealthServer(deps, port=0)
-        await server.start()
-
-    assert server._disabled_reason == "aiohttp did not report a started server"
-    assert server._task is None
-    assert server._server is None
-    assert fake_runner.cleanup_calls == 1
 
 
 @pytest.mark.asyncio
@@ -248,78 +193,46 @@ async def test_startup_setup_runs_before_the_site_starts():
     with _patch_server(fake_runner, fake_site):
         server = HealthServer(_deps(), port=0)
         await server.start()
-        task = server._task
-        assert task is not None
+        assert server._server is fake_runner
         await server.stop()
 
     assert events == ["setup", "start"]
     assert fake_runner.cleanup_calls == 1
-    assert task.cancelled()
+    assert server._server is None
 
 
 @pytest.mark.asyncio
-async def test_run_server_cleans_up_a_server_that_was_already_stopping():
-    """An already-stopped server still gets its cleanup hook."""
-    server = HealthServer(_deps())
+async def test_stop_releases_the_runner_once():
+    """A second stop must not clean the same runner twice."""
+    server = HealthServer(_deps(), port=0)
     fake_runner = FakeAppRunner()
-    server._stop_event.set()
+    fake_site = FakeSite()
 
-    await server._run_server(fake_runner)
+    with _patch_server(fake_runner, fake_site):
+        await server.start()
+        await server.stop()
+        await server.stop()
 
     assert fake_runner.cleanup_calls == 1
-
-
-class _FailingStopEvent:
-    """Stop signal whose wait always raises the configured failure."""
-
-    async def wait(self) -> None:
-        """Raise the loop failure the owned task must report."""
-        msg = "loop exploded"
-        raise RuntimeError(msg)
-
-    def set(self) -> None:
-        """Accept the stop request; the wait path never observes it."""
+    assert server._server is None
 
 
 @pytest.mark.asyncio
-async def test_run_server_logs_wait_failure_and_still_cleans_up(caplog):
-    """A broken wait is logged and still runs the cleanup hook."""
-    server = HealthServer(_deps())
+async def test_stop_logs_cleanup_failure_without_raising(caplog):
+    """A shutdown failure is logged by class and cannot escape stop()."""
+    marker = "shutdown-secret-canary"
+    server = HealthServer(_deps(), port=0)
     fake_runner = FakeAppRunner()
-    server._stop_event = _FailingStopEvent()
+    fake_runner.cleanup_error = RuntimeError(marker)
 
-    with caplog.at_level(logging.ERROR, logger="src.health_server"):
-        await server._run_server(fake_runner)
+    with _patch_server(fake_runner, FakeSite()):
+        await server.start()
+        with caplog.at_level(logging.ERROR, logger="src.health_server"):
+            await server.stop()
 
     assert fake_runner.cleanup_calls == 1
     assert any(
-        record.getMessage() == "Health server stopped unexpectedly" for record in caplog.records
+        record.getMessage() == "Health server shutdown failed (RuntimeError)"
+        for record in caplog.records
     )
-
-
-@pytest.mark.asyncio
-async def test_run_server_cleans_up_a_runner_with_no_bound_site():
-    """A runner that never bound a site is released without raising."""
-    server = HealthServer(_deps())
-    fake_runner = FakeAppRunner()
-    fake_runner.report_no_listener()
-    server._stop_event.set()
-
-    await server._run_server(fake_runner)
-
-    assert fake_runner.cleanup_calls == 1
-
-
-@pytest.mark.asyncio
-async def test_run_server_logs_shutdown_failure_without_raising(caplog):
-    """A shutdown failure is logged and cannot escape the owned task."""
-    server = HealthServer(_deps())
-    fake_runner = FakeAppRunner()
-    fake_runner.cleanup_error = RuntimeError("shutdown exploded")
-    server._stop_event.set()
-
-    with caplog.at_level(logging.ERROR, logger="src.health_server"):
-        await server._run_server(fake_runner)
-
-    assert fake_runner.cleanup_calls == 1
-    assert any(record.getMessage() == "Health server shutdown failed" for record in caplog.records)
+    assert marker not in caplog.text

@@ -130,7 +130,7 @@ async def test_health_server_disabled():
     deps["config"]["HEALTH_ENABLED"] = False
     server = HealthServer(deps)
     await server.start()
-    assert server._task is None
+    assert server._server is None
 
 
 def test_health_endpoint_disconnected_bot():
@@ -164,11 +164,10 @@ async def test_health_server_already_running():
     """Health server start() is a no-op when already running."""
     deps = _mock_deps()
     server = HealthServer(deps)
-    mock_task = MagicMock()
-    mock_task.done.return_value = False
-    server._task = mock_task
+    running_server = MagicMock()
+    server._server = running_server
     await server.start()
-    assert server._task is mock_task
+    assert server._server is running_server
 
 
 @pytest.mark.asyncio
@@ -186,45 +185,38 @@ async def test_health_server_string_config_enabled():
         server = HealthServer(deps, port=0)
         await server.start()
 
-        task = server._task
-        assert task is not None
-        assert not task.done()
+        assert server._server is fake_runner
         assert fake_runner.setup_calls == 1
         assert fake_site.start_calls == 1
 
         await server.stop()
 
-    assert task.cancelled()
+    assert server._server is None
     assert fake_runner.cleanup_calls == 1
 
 
 @pytest.mark.asyncio
-async def test_health_server_stop_no_task():
-    """Health server stop() is safe when no task exists."""
+async def test_health_server_stop_without_a_server():
+    """Health server stop() is safe when no server was started."""
     deps = _mock_deps()
     server = HealthServer(deps)
-    server._task = None
     server._server = None
 
     await server.stop()
 
-    assert server._task is None
     assert server._server is None
 
 
 @pytest.mark.asyncio
 async def test_health_server_start_stop():
-    """start() binds the endpoint; stop() cancels the task and releases it."""
+    """start() binds the endpoint; stop() releases the owned runner."""
     deps = _mock_deps()
     server = HealthServer(deps, host="127.0.0.1", port=0)
 
     await server.start()
-    task = server._task
-    site = server._site
+    runner = server._server
 
-    assert task is not None
-    assert site is not None
-    assert not task.done()
+    assert runner is not None
     assert server._disabled_reason is None
 
     async with aiohttp.ClientSession() as session:
@@ -237,10 +229,8 @@ async def test_health_server_start_stop():
 
     await server.stop()
 
-    assert task.cancelled()
-    assert server._task is None
     assert server._server is None
-    assert server._site is None
+    assert runner.addresses == []
 
 
 @pytest.mark.asyncio
@@ -259,9 +249,7 @@ async def test_health_server_startup_failure_disables_without_killing_bot(caplog
         server = HealthServer(deps, port=0)
         await server.start()
 
-    assert server._task is None
     assert server._server is None
-    assert server._site is None
     assert server._disabled_reason == "address already in use"
     assert fake_runner.cleanup_calls == 1
     assert deps["bot"].is_ready() is True

@@ -10,7 +10,6 @@ Routes:
     GET /health/ready  - Readiness probe (200 only when bot can serve requests)
 """
 
-import asyncio
 import contextlib
 import logging
 import math
@@ -24,7 +23,10 @@ from .config import (
     DEFAULT_HEALTH_PORT,
     DEFAULT_HEALTH_PROVIDER_STALE_SECONDS,
 )
-from .error_handling import get_circuit_breaker_states, get_circuit_breaker_timeout
+from .error_handling import (
+    DEFAULT_CIRCUIT_BREAKER_TIMEOUT,
+    get_circuit_breaker_states,
+)
 from .providers.registry import client_deps_key, provider_names
 
 DEFAULT_PROVIDER_STALE_SECONDS = float(DEFAULT_HEALTH_PROVIDER_STALE_SECONDS)
@@ -104,17 +106,6 @@ def _finite_number(value: Any, default: float = 0.0) -> float:
     return number if math.isfinite(number) else default
 
 
-def _breaker_timeout(deps: dict[str, Any], provider: str) -> float:
-    """Return the recovery timeout for a provider's wired or shared breaker."""
-    wired = deps.get("circuit_breakers")
-    if isinstance(wired, dict):
-        breaker = wired.get(provider)
-        timeout = getattr(breaker, "timeout", None)
-        if timeout is not None:
-            return _finite_number(timeout, get_circuit_breaker_timeout(provider))
-    return get_circuit_breaker_timeout(provider)
-
-
 def _timestamp_age(timestamp: float, monotonic_now: float) -> float | None:
     """Return age for monotonic or wall-clock timestamps.
 
@@ -158,7 +149,11 @@ def _provider_health(
         last_success_time = _finite_number(snapshot.get("last_success_time", 0.0))
         success_age = _timestamp_age(last_success_time, now)
         failure_age = _timestamp_age(last_failure_time, now)
-        recovering = failure_age is not None and failure_age > _breaker_timeout(deps, provider)
+        timeout = _finite_number(
+            snapshot.get("timeout", DEFAULT_CIRCUIT_BREAKER_TIMEOUT),
+            float(DEFAULT_CIRCUIT_BREAKER_TIMEOUT),
+        )
+        recovering = failure_age is not None and failure_age > timeout
 
         if not configured:
             status = "not_configured"
@@ -261,6 +256,10 @@ async def _collect_health_data(deps: dict[str, Any]) -> dict[str, Any]:
 
     breaker_states = _collect_breaker_states(deps)
     provider_health = _provider_health(deps, breaker_states, config)
+    public_breaker_states = {
+        provider: {key: value for key, value in snapshot.items() if key != "timeout"}
+        for provider, snapshot in breaker_states.items()
+    }
     failing_providers = [
         provider
         for provider, details in provider_health.items()
@@ -275,7 +274,7 @@ async def _collect_health_data(deps: dict[str, Any]) -> dict[str, Any]:
     ):
         overall = "degraded"
 
-    services["circuit_breakers"] = breaker_states
+    services["circuit_breakers"] = public_breaker_states
     services["providers"] = provider_health
     services["provider_health"] = provider_health
     services["failing_providers"] = failing_providers
@@ -287,7 +286,7 @@ async def _collect_health_data(deps: dict[str, Any]) -> dict[str, Any]:
             "model": config.get("GPT_MODEL", "unknown"),
             "perplexity_model": config.get("PERPLEXITY_MODEL", "unknown"),
             "services": services,
-            "circuit_breakers": breaker_states,
+            "circuit_breakers": public_breaker_states,
             "providers": provider_health,
             "provider_health": provider_health,
             "failing_providers": failing_providers,
@@ -350,10 +349,6 @@ class HealthServer:
         self._port = port
         self._app = create_health_app(deps)
         self._server: web.AppRunner | None = None
-        self._site: web.TCPSite | None = None
-        self._task: asyncio.Task | None = None
-        self._stop_event = asyncio.Event()
-        self._cleanup_done = False
         self._disabled_reason: str | None = None
 
     def _disable(self, reason: str) -> None:
@@ -362,13 +357,11 @@ class HealthServer:
             return
         self._disabled_reason = reason
         self._server = None
-        self._site = None
-        self._task = None
         logger.error("health server disabled: %s", reason)
 
     async def start(self) -> None:
         """Start the health server, disabling it safely if it cannot bind."""
-        if self._task and not self._task.done():
+        if self._server is not None:
             logger.debug("Health server already running")
             return
         if self._disabled_reason is not None:
@@ -389,85 +382,38 @@ class HealthServer:
             logger.info("Health server disabled by configuration")
             return
 
-        try:
-            import aiohttp  # noqa: PLC0415 — lazy import; only needed when start() is called
-        except ImportError:
-            self._disable("aiohttp is not installed")
-            return
-
         logger.info("Health server starting on %s:%s", self._host, self._port)
-        self._stop_event = asyncio.Event()
-        self._cleanup_done = False
-        runner = aiohttp.web.AppRunner(self._app, access_log=None)
+        runner = web.AppRunner(self._app, access_log=None)
         self._server = runner
 
         try:
             await runner.setup()
-            site = aiohttp.web.TCPSite(runner, self._host, self._port)
+            site = web.TCPSite(runner, self._host, self._port)
             await site.start()
-        except SystemExit as exc:
-            await self._cleanup_failed_start(runner)
-            self._disable(f"aiohttp startup exited with status {exc.code}")
-            return
-        except OSError as exc:
-            await self._cleanup_failed_start(runner)
-            self._disable(exc.strerror or type(exc).__name__)
-            return
         except Exception as exc:  # noqa: BLE001 — a failed endpoint must not stop the bot
             await self._cleanup_failed_start(runner)
-            self._disable(type(exc).__name__)
+            if isinstance(exc, OSError):
+                self._disable(exc.strerror or type(exc).__name__)
+            else:
+                self._disable(type(exc).__name__)
             return
-
-        if not runner.addresses:
-            await self._cleanup_failed_start(runner)
-            self._disable("aiohttp did not report a started server")
-            return
-
-        self._site = site
-        self._task = asyncio.create_task(self._run_server(runner))
 
     async def _cleanup_failed_start(self, runner: web.AppRunner) -> None:
         """Release a runner whose startup failed without raising."""
         with contextlib.suppress(Exception):
             await runner.cleanup()
 
-    async def _release_runner(self, runner: web.AppRunner) -> None:
-        """Clean up the owned runner once, logging any shutdown failure."""
-        if self._cleanup_done:
+    async def stop(self) -> None:
+        """Release the running server, logging one shutdown result."""
+        runner = self._server
+        if runner is None:
             return
-        self._cleanup_done = True
+        self._server = None
         try:
             await runner.cleanup()
-        except Exception:
-            logger.exception("Health server shutdown failed")
-
-    async def _run_server(self, runner: web.AppRunner) -> None:
-        """Wait for the stop signal and always clean up the owned runner."""
-        try:
-            await self._stop_event.wait()
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.exception("Health server stopped unexpectedly")
-        finally:
-            await self._release_runner(runner)
-
-    async def stop(self) -> None:
-        """Stop the health server."""
-        task = self._task
-        runner = self._server
-        self._stop_event.set()
-
-        if task is not None:
-            if not task.done():
-                task.cancel()
-            with contextlib.suppress(asyncio.CancelledError, SystemExit):
-                await task
+        except Exception as exc:  # noqa: BLE001 - a shutdown failure must not escape
+            logger.error(  # noqa: TRY400 - the class name replaces the traceback
+                "Health server shutdown failed (%s)", type(exc).__name__
+            )
+        else:
             logger.info("Health server stopped")
-
-        if runner is not None:
-            await self._release_runner(runner)
-
-        self._task = None
-        self._server = None
-        self._site = None
