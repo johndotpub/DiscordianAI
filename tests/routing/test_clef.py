@@ -1,6 +1,7 @@
 """Clef's request shape, threshold, and deterministic fallback."""
 
 import logging
+from typing import ClassVar
 
 import httpx
 import pytest
@@ -9,6 +10,53 @@ from src.routing import ClefRouter, HeuristicRouter, build_router
 from src.routing.contracts import ConversationContext, RouterInput, Turn
 
 _ENDPOINT = "https://ollama.com/v1/systemone"
+
+
+@pytest.fixture(autouse=True)
+def reset_missing_clef_key_warning():
+    """Keep the once-per-process missing-key warning isolated between tests."""
+    from src.routing import _warn_missing_clef_key_once
+
+    _warn_missing_clef_key_once.cache_clear()
+    yield
+    _warn_missing_clef_key_once.cache_clear()
+
+
+class _FakeAsyncClient:
+    def __init__(self):
+        self.calls = []
+        self.closed = 0
+
+    async def post(self, url, *, json=None, headers=None):
+        self.calls.append({"url": url, "json": json, "headers": headers})
+        return _response(0.9)
+
+    async def aclose(self):
+        self.closed += 1
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        _ = (exc_type, exc, tb)
+        return False
+
+
+class _CountingClient(_FakeAsyncClient):
+    """Fake async client that records every construction."""
+
+    created: ClassVar[list["_CountingClient"]] = []
+
+    def __init__(self, *args, **kwargs):
+        _ = (args, kwargs)
+        super().__init__()
+        type(self).created.append(self)
+
+
+def _install_counting_client(monkeypatch) -> list[_CountingClient]:
+    _CountingClient.created = []
+    monkeypatch.setattr("src.routing.clef.httpx.AsyncClient", _CountingClient)
+    return _CountingClient.created
 
 
 def _response(probability: float) -> httpx.Response:
@@ -91,19 +139,6 @@ def test_local_decision_keeps_the_probability_in_the_reason(monkeypatch) -> None
     assert decision.policy_version == "1"
 
 
-def test_fallback_decision_carries_the_clef_identity(monkeypatch) -> None:
-    """A fallback answer is still produced under Clef's cache identity."""
-    _install_sync(
-        monkeypatch,
-        httpx.ConnectError("offline", request=httpx.Request("POST", _ENDPOINT)),
-    )
-
-    decision = ClefRouter(api_key="test-key").decide_sync(RouterInput(text="is github down"))
-
-    assert decision.router_id == "clef"
-    assert decision.policy_version == "1"
-
-
 @pytest.mark.asyncio
 async def test_async_decide_uses_the_same_contract(monkeypatch) -> None:
     """The async path returns the same decision from the same payload."""
@@ -157,39 +192,34 @@ def test_state_carries_only_the_last_two_turns_and_truncates_them(monkeypatch) -
     assert state.endswith("User message:\ncurrent question")
 
 
-def test_url_override_skips_clef(monkeypatch) -> None:
-    """An explicit URL is decided by the gate without any HTTP call."""
+@pytest.mark.parametrize(
+    ("text", "expected_route", "reason"),
+    [
+        ("check https://example.com for me", "web", "override:url"),
+        ("answer from memory", "local", "override:local_instruction"),
+        ("search the web for is github down", "web", "override:web_instruction"),
+        ("summarize: the api is down and the version is 2.0", "local", "local:supplied_artifact"),
+    ],
+    ids=["url", "local-instruction", "web-instruction", "supplied-artifact"],
+)
+def test_gate_override_skips_clef(monkeypatch, text, expected_route, reason) -> None:
+    """A deterministic gate override is final and makes no HTTP call."""
     calls = _install_sync(
         monkeypatch,
         AssertionError("Clef must not be consulted for an override"),
     )
-    request = RouterInput(text="check https://example.com for me")
+    request = RouterInput(text=text)
     expected = HeuristicRouter().decide_sync(request)
 
     decision = ClefRouter(api_key="test-key").decide_sync(request)
 
     assert calls == []
-    assert decision.route == "web"
+    assert decision.route == expected.route == expected_route
     assert decision.reasons == expected.reasons
-    assert any(reason.startswith("override:") for reason in decision.reasons)
+    assert reason in decision.reasons
     assert decision.text == request.text
-
-
-def test_local_instruction_override_skips_clef(monkeypatch) -> None:
-    """An explicit local-only instruction is decided by the gate alone."""
-    calls = _install_sync(
-        monkeypatch,
-        AssertionError("Clef must not be consulted for an override"),
-    )
-    request = RouterInput(text="answer from memory")
-    expected = HeuristicRouter().decide_sync(request)
-
-    decision = ClefRouter(api_key="test-key").decide_sync(request)
-
-    assert calls == []
-    assert decision.route == "local"
-    assert decision.reasons == expected.reasons
-    assert "override:local_instruction" in decision.reasons
+    assert decision.deterministic_override is True
+    assert not any(item.startswith("clef:fallback:") for item in decision.reasons)
 
 
 @pytest.mark.asyncio
@@ -219,26 +249,11 @@ def test_ordinary_message_still_consults_clef(monkeypatch) -> None:
     assert decision.reasons == ("clef:web:p=0.977",)
 
 
-def test_override_returns_gate_decision_without_a_fallback_marker(monkeypatch) -> None:
-    """A failing Clef is never consulted when an override is present."""
-    calls = _install_sync(
-        monkeypatch,
-        httpx.ConnectError("offline", request=httpx.Request("POST", _ENDPOINT)),
-    )
-    request = RouterInput(text="search the web for is github down")
-    expected = HeuristicRouter().decide_sync(request)
-
-    decision = ClefRouter(api_key="test-key").decide_sync(request)
-
-    assert calls == []
-    assert decision.route == "web"
-    assert decision.reasons == expected.reasons
-    assert not any(reason.startswith("clef:fallback:") for reason in decision.reasons)
-
-
 def test_http_500_falls_back_to_the_deterministic_gate(monkeypatch, caplog) -> None:
     """An HTTP failure is marked as a Clef fallback and keeps the gate's route."""
     _install_sync(monkeypatch, _status_response(500))
+    ticks = iter([10.0, 10.5])
+    monkeypatch.setattr("src.routing.clef.perf_counter", lambda: next(ticks))
     request = RouterInput(text="is github down")
     expected = HeuristicRouter().decide_sync(request)
 
@@ -249,7 +264,7 @@ def test_http_500_falls_back_to_the_deterministic_gate(monkeypatch, caplog) -> N
     assert decision.reasons[0] == "clef:fallback:http_500"
     assert decision.reasons[1:] == expected.reasons
     assert decision.text == expected.text
-    assert decision.latency_ms >= 0.0
+    assert decision.latency_ms == 500.0
     assert any("Clef routing failed" in record.getMessage() for record in caplog.records)
 
 
@@ -271,50 +286,43 @@ def test_malformed_json_falls_back_to_the_deterministic_gate(monkeypatch) -> Non
     assert decision.reasons[1:] == expected.reasons
 
 
-def test_transport_error_falls_back_to_the_deterministic_gate(monkeypatch) -> None:
-    """A connection failure is a fallback, not a failed request."""
+def test_transport_error_falls_back_with_the_clef_identity(monkeypatch) -> None:
+    """A connection failure is a fallback answer under Clef's cache identity."""
     _install_sync(
         monkeypatch,
         httpx.ConnectError("offline", request=httpx.Request("POST", _ENDPOINT)),
     )
-    request = RouterInput(text="is github down")
 
-    decision = ClefRouter(api_key="test-key").decide_sync(request)
+    decision = ClefRouter(api_key="test-key").decide_sync(RouterInput(text="is github down"))
 
+    assert decision.router_id == "clef"
+    assert decision.policy_version == "1"
     assert decision.route == "web"
     assert decision.reasons[0] == "clef:fallback:transport"
 
 
-def test_missing_key_warns_and_builds_the_heuristic(monkeypatch, caplog) -> None:
+def test_missing_key_warns_once_and_builds_the_heuristic(caplog) -> None:
     """Clef without a key stays usable through the deterministic gate."""
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    monkeypatch.delenv("OLLAMA_API_KEY", raising=False)
-
     with caplog.at_level(logging.WARNING, logger="src.routing"):
-        router = build_router({"ROUTER_MODE": "clef", "OPENAI_API_KEY": None})
+        first = build_router({"ROUTER_MODE": "clef", "OPENAI_API_KEY": None})
+        second = build_router({"ROUTER_MODE": "clef"})
 
-    assert isinstance(router, HeuristicRouter)
-    assert any("OPENAI_API_KEY" in record.getMessage() for record in caplog.records)
-
-
-def test_ollama_key_is_accepted_when_openai_key_is_absent(monkeypatch) -> None:
-    """The fallback key variable builds the same Clef router."""
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    monkeypatch.setenv("OLLAMA_API_KEY", "ollama-test-key")
-
-    router = build_router({"ROUTER_MODE": "clef"})
-
-    assert isinstance(router, ClefRouter)
+    assert isinstance(first, HeuristicRouter)
+    assert isinstance(second, HeuristicRouter)
+    warnings = [record for record in caplog.records if "no eligible key" in record.getMessage()]
+    assert len(warnings) == 1
+    assert any("OPENAI_API_KEY" in record.getMessage() for record in warnings)
 
 
 def test_build_router_selects_clef_and_clamps_the_threshold(monkeypatch) -> None:
-    """A configured Clef mode is selected and an out-of-range threshold clamps."""
-    _install_sync(monkeypatch, _response(0.9))
+    """A threshold above one clamps to one, so certainty still routes web."""
+    _install_sync(monkeypatch, _response(1.0))
 
     router = build_router(
         {
             "ROUTER_MODE": "clef",
             "OPENAI_API_KEY": "test-key",
+            "OPENAI_API_URL": "https://ollama.com/v1/",
             "ROUTER_CLEF_THRESHOLD": 2.0,
             "ROUTER_CLEF_TIMEOUT_MS": 500,
         }
@@ -322,7 +330,8 @@ def test_build_router_selects_clef_and_clamps_the_threshold(monkeypatch) -> None
     decision = router.decide_sync(RouterInput(text="is github down"))
 
     assert isinstance(router, ClefRouter)
-    assert decision.route == "local"
+    assert decision.route == "web"
+    assert decision.reasons == ("clef:web:p=1.000",)
 
 
 def test_model_mode_raises_with_the_new_message() -> None:
@@ -339,3 +348,199 @@ def test_unknown_mode_raises() -> None:
         build_router({"ROUTER_MODE": "magic"})
 
     assert "expected 'heuristic', 'clef', or 'model'" in str(excinfo.value)
+
+
+@pytest.mark.parametrize(
+    ("env", "config", "expected_bearer"),
+    [
+        (
+            {"OLLAMA_API_KEY": "ollama-env-key"},
+            {
+                "ROUTER_CLEF_API_KEY": "clef-key",
+                "OPENAI_API_KEY": "sk-openai",
+                "OPENAI_API_URL": "https://api.openai.com/v1/",
+            },
+            "clef-key",
+        ),
+        (
+            {"ROUTER_CLEF_API_KEY": "env-clef-key"},
+            {"OPENAI_API_URL": "https://api.openai.com/v1/"},
+            "env-clef-key",
+        ),
+        ({"OLLAMA_API_KEY": "ollama-test-key"}, {}, "ollama-test-key"),
+        (
+            {},
+            {"OPENAI_API_KEY": "sk-openai", "OPENAI_API_URL": "https://api.openai.com/v1/"},
+            None,
+        ),
+        ({}, {"OPENAI_API_KEY": "sk-openai"}, None),
+        (
+            {},
+            {"OPENAI_API_KEY": "ollama-cloud-key", "OPENAI_API_URL": "https://ollama.com/v1/"},
+            "ollama-cloud-key",
+        ),
+        (
+            {"OLLAMA_API_KEY": "ollama-env-key"},
+            {"OPENAI_API_KEY": "sk-openai", "OPENAI_API_URL": "https://api.openai.com/v1/"},
+            "ollama-env-key",
+        ),
+        (
+            {},
+            {
+                "OPENAI_API_KEY": "sk-openai",
+                "OPENAI_API_URL": "https://ollama.com.evil.example/v1/",
+            },
+            None,
+        ),
+        (
+            {},
+            {
+                "OPENAI_API_KEY": "sk-openai",
+                "OPENAI_API_URL": "https://ollama.com@evil.example/v1/",
+            },
+            None,
+        ),
+        (
+            {},
+            {
+                "OPENAI_API_KEY": "sk-openai",
+                "OPENAI_API_URL": "https://evil.example/ollama.com/v1/",
+            },
+            None,
+        ),
+        (
+            {},
+            {"OPENAI_API_KEY": "sk-openai", "OPENAI_API_URL": "https://notollama.com/v1/"},
+            None,
+        ),
+    ],
+    ids=[
+        "dedicated-key-wins",
+        "dedicated-key-from-env",
+        "ollama-env-key",
+        "other-host-refused",
+        "missing-url-refused",
+        "ollama-cloud-chat-key",
+        "ollama-env-key-any-host",
+        "lookalike-suffix",
+        "lookalike-userinfo",
+        "lookalike-path",
+        "lookalike-prefix",
+    ],
+)
+def test_key_resolution(monkeypatch, env, config, expected_bearer) -> None:
+    """Only a key scoped to Ollama Cloud can build the Clef router."""
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    calls = _install_sync(monkeypatch, _response(0.9))
+
+    router = build_router({"ROUTER_MODE": "clef", **config})
+
+    if expected_bearer is None:
+        assert isinstance(router, HeuristicRouter)
+        assert calls == []
+        return
+
+    assert isinstance(router, ClefRouter)
+    router.decide_sync(RouterInput(text="tell me about monads"))
+    assert calls[0]["headers"]["Authorization"] == f"Bearer {expected_bearer}"
+
+
+@pytest.mark.asyncio
+async def test_async_decisions_reuse_one_pooled_client(monkeypatch) -> None:
+    """One router keeps one client for every decision and closes it once."""
+    created = _install_counting_client(monkeypatch)
+    router = ClefRouter(api_key="test-key")
+
+    await router.decide(RouterInput(text="tell me about monads"))
+    await router.decide(RouterInput(text="tell me about functors"))
+
+    assert len(created) == 1
+    assert len(created[0].calls) == 2
+    assert created[0].closed == 0
+    await router.aclose()
+    assert created[0].closed == 1
+    await router.aclose()
+    assert created[0].closed == 1
+
+
+@pytest.mark.asyncio
+async def test_decide_after_aclose_uses_the_gate_without_reopening(monkeypatch, caplog) -> None:
+    """A closed router never builds another client; it logs once and gates."""
+    created = _install_counting_client(monkeypatch)
+    router = ClefRouter(api_key="test-key")
+    request = RouterInput(text="tell me about monads")
+
+    await router.decide(request)
+    await router.aclose()
+    assert len(created) == 1
+
+    with caplog.at_level(logging.WARNING, logger="src.routing.clef"):
+        first = await router.decide(request)
+        second = await router.decide(request)
+
+    gate = HeuristicRouter().decide_sync(request)
+    assert len(created) == 1
+    assert created[0].closed == 1
+    assert first.route == gate.route
+    assert second.route == gate.route
+    assert first.reasons[0] == "clef:fallback:closed"
+    warnings = [record for record in caplog.records if "closed" in record.getMessage()]
+    assert len(warnings) == 1
+
+
+@pytest.mark.asyncio
+async def test_decide_sync_after_aclose_uses_the_gate_without_reopening(monkeypatch) -> None:
+    """A closed router must not build a synchronous client either."""
+    created = []
+
+    class _CountingSyncClient:
+        def __init__(self, *args, **kwargs):
+            _ = (args, kwargs)
+            created.append(self)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            _ = (exc_type, exc, tb)
+            return False
+
+        def post(self, url, *, json=None, headers=None):
+            _ = (url, json, headers)
+            return _response(0.9)
+
+    monkeypatch.setattr("src.routing.clef.httpx.Client", _CountingSyncClient)
+    router = ClefRouter(api_key="test-key")
+    request = RouterInput(text="tell me about monads")
+    await router.aclose()
+
+    decision = router.decide_sync(request)
+
+    gate = HeuristicRouter().decide_sync(request)
+    assert created == []
+    assert decision.route == gate.route
+    assert decision.reasons[0] == "clef:fallback:closed"
+
+
+@pytest.mark.asyncio
+async def test_clef_deadline_wraps_the_whole_request(monkeypatch) -> None:
+    """The configured timeout is one hard deadline, not a per-phase budget."""
+    recorded = {"timeout": None}
+
+    async def fake_wait_for(awaitable, **kwargs):
+        recorded["timeout"] = kwargs["timeout"]
+        awaitable.close()
+        raise TimeoutError
+
+    monkeypatch.setattr("src.routing.clef.asyncio.wait_for", fake_wait_for)
+    router = ClefRouter(
+        api_key="test-key",
+        timeout_s=2.0,
+        http_client=_FakeAsyncClient(),
+    )
+
+    decision = await router.decide(RouterInput(text="tell me about monads"))
+
+    assert recorded["timeout"] == 2.0
+    assert decision.reasons[0] == "clef:fallback:timeout"

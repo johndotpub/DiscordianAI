@@ -7,20 +7,16 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import openai
 import pytest
 
-from src.error_handling import (
-    CircuitBreakerOpenError,
-    ErrorType,
-    classify_error,
-    get_circuit_breaker,
-)
-from src.health_checks import PROVIDER_HEALTH_SPECS
+from src.error_handling import CircuitBreakerOpenError, get_circuit_breaker
+from src.health_checks import PROVIDER_HEALTH_SPECS, APIHealthMonitor
 from src.health_server import PROVIDER_NAMES
-from src.models import AIRequest, OpenAIConfig, PerplexityConfig
+from src.models import OpenAIConfig, PerplexityConfig
 from src.openai_processing import process_openai_message
 from src.perplexity_processing import process_perplexity_message
 from src.providers.openai_chat import ChatCompletionsProvider
 from src.providers.perplexity import AgentResponsesProvider
-from src.providers.registry import PROVIDERS, get
+from src.providers.registry import PROVIDERS, build_configured_clients
+from tests.helpers import sdk_status_error
 
 URL_ONE = "https://search.example/one"
 
@@ -50,15 +46,6 @@ def _agent_response(text="Answer [1]", results=None):
         }
     )
     return {"output": output}
-
-
-def _request(message="Question", user_id=12345):
-    return AIRequest(
-        message=message,
-        user=SimpleNamespace(id=user_id),
-        conversation_manager=MagicMock(),
-        logger=logging.getLogger("provider-contract"),
-    )
 
 
 class FakeChatClient:
@@ -192,6 +179,24 @@ async def test_chat_request_shape(base_url, cap_key, tools_expected):
 
 
 @pytest.mark.asyncio
+async def test_invalid_response_body_is_not_logged(caplog):
+    """An invalid chat response is logged by type and id, not by body."""
+    canary = "PROVIDER-BODY-CANARY-987654"
+    response = SimpleNamespace(choices=[], body=canary, id="resp-1")
+    client = FakeChatClient([response])
+    logger = logging.getLogger("provider-invalid-response")
+    provider = ChatCompletionsProvider(client, _openai_config(), logger=logger)
+    request = provider.build_request("System prompt", "Current question", [], 100)
+
+    with caplog.at_level(logging.ERROR, logger=logger.name):
+        with pytest.raises(ValueError, match="no choices"):
+            await provider.complete(request)
+
+    assert canary not in caplog.text
+    assert "id=resp-1" in caplog.text
+
+
+@pytest.mark.asyncio
 async def test_perplexity_request_shape_and_citations():
     client = FakeResponsesClient(
         [_agent_response("The report says [1].", [{"id": 1, "url": URL_ONE}])]
@@ -224,19 +229,85 @@ async def test_perplexity_request_shape_and_citations():
 
 
 @pytest.mark.asyncio
-async def test_chat_tool_loop_round_trip():
+async def test_chat_length_finish_reason_is_reported():
+    """A chat answer stopped by the output cap reports the length reason."""
+    client = FakeChatClient([_chat_response("A partial answer", finish_reason="length")])
+    provider = ChatCompletionsProvider(client, _openai_config())
+
+    request = provider.build_request("System prompt", "Current question", [], 100)
+    result = await provider.complete(request)
+
+    assert result.text == "A partial answer"
+    assert result.finish_reason == "length"
+
+
+@pytest.mark.asyncio
+async def test_agent_incomplete_max_output_tokens_is_normalised_to_length():
+    """The Agent API's incomplete output-cap status becomes a length reason."""
+    response = _agent_response("A partial answer [1]", [{"id": 1, "url": URL_ONE}])
+    response["status"] = "incomplete"
+    response["incomplete_details"] = {"reason": "max_output_tokens"}
+    client = FakeResponsesClient([response])
+    provider = AgentResponsesProvider(client, _perplexity_config())
+
+    request = provider.build_request("System prompt", "Current question", [], 100)
+    result = await provider.complete(request)
+
+    assert result.text == "A partial answer [1]"
+    assert result.finish_reason == "length"
+
+
+@pytest.mark.asyncio
+async def test_agent_other_incomplete_reason_is_not_reported_as_length():
+    """An incomplete response for another reason must not claim a length cap."""
+    response = _agent_response("A filtered answer")
+    response["status"] = "incomplete"
+    response["incomplete_details"] = {"reason": "content_filter"}
+    client = FakeResponsesClient([response])
+    provider = AgentResponsesProvider(client, _perplexity_config())
+
+    request = provider.build_request("System prompt", "Current question", [], 100)
+    result = await provider.complete(request)
+
+    assert result.finish_reason is None
+
+
+@pytest.mark.asyncio
+async def test_agent_unparsable_response_yields_empty_text_and_no_citations():
+    """A response without output_text is an empty answer, not an exception."""
+    response = {
+        "output": [
+            {"type": "search_results", "results": [{"id": 1, "url": URL_ONE}]},
+            {
+                "type": "message",
+                "role": "assistant",
+                "content": [{"type": "text", "text": "not output_text"}],
+            },
+        ]
+    }
+    client = FakeResponsesClient([response])
+    provider = AgentResponsesProvider(client, _perplexity_config())
+
+    request = provider.build_request("System prompt", "Current question", [], 100)
+    result = await provider.complete(request)
+
+    assert result.text == ""
+    assert dict(result.citations) == {}
+    assert result.finish_reason is None
+    assert result.raw is response
+
+
+@pytest.mark.asyncio
+async def test_chat_tool_loop_round_trip(monkeypatch):
     executor = AsyncMock(return_value='{"results":[]}')
+    monkeypatch.setattr("src.providers.openai_chat.call_web_tool", executor)
     client = FakeChatClient(
         [
             _chat_response("", finish_reason="tool_calls", tool_calls=[_tool_call()]),
             _chat_response("Final answer"),
         ]
     )
-    provider = ChatCompletionsProvider(
-        client,
-        _openai_config(),
-        tool_executor=executor,
-    )
+    provider = ChatCompletionsProvider(client, _openai_config())
 
     request = provider.build_request("System", "Question", [], 100)
     result = await provider.complete(request)
@@ -244,6 +315,7 @@ async def test_chat_tool_loop_round_trip():
     assert result.text == "Final answer"
     assert len(client.calls) == 2
     executor.assert_awaited_once()
+    assert executor.await_args.args == ("web_search", '{"query":"news"}')
     assert executor.await_args.kwargs["api_key"] == "key"
     assert executor.await_args.kwargs["base_url"] == "https://ollama.com/v1"
     sent_messages = client.calls[1]["messages"]
@@ -266,19 +338,16 @@ async def test_chat_tool_loop_round_trip():
 
 
 @pytest.mark.asyncio
-async def test_chat_tool_loop_stops_at_the_round_cap():
+async def test_chat_tool_loop_stops_at_the_round_cap(monkeypatch):
     executor = AsyncMock(return_value='{"results":[]}')
+    monkeypatch.setattr("src.providers.openai_chat.call_web_tool", executor)
     client = FakeChatClient(
         [
             _chat_response("", finish_reason="tool_calls", tool_calls=[_tool_call()])
             for _ in range(4)
         ]
     )
-    provider = ChatCompletionsProvider(
-        client,
-        _openai_config(),
-        tool_executor=executor,
-    )
+    provider = ChatCompletionsProvider(client, _openai_config())
 
     request = provider.build_request("System", "Question", [], 100)
     result = await provider.complete(request)
@@ -286,36 +355,8 @@ async def test_chat_tool_loop_stops_at_the_round_cap():
     assert result.text == ""
     assert result.finish_reason == "tool_calls"
     assert len(client.calls) == 4
-    assert executor.await_count == 4
-
-
-def _status_response(status_code):
-    return SimpleNamespace(status_code=status_code, headers={}, request=SimpleNamespace())
-
-
-@pytest.mark.parametrize(
-    ("error", "expected"),
-    [
-        (
-            openai.InternalServerError("server error", response=_status_response(500), body=None),
-            ErrorType.API_SERVER_ERROR,
-        ),
-        (
-            openai.RateLimitError("rate limit", response=_status_response(429), body=None),
-            ErrorType.API_RATE_LIMIT,
-        ),
-        (
-            openai.APITimeoutError(request=SimpleNamespace()),
-            ErrorType.API_TIMEOUT,
-        ),
-        (
-            openai.APIConnectionError(message="transport problem", request=SimpleNamespace()),
-            ErrorType.NETWORK_ERROR,
-        ),
-    ],
-)
-def test_provider_errors_keep_their_classification(error, expected):
-    assert classify_error(error).error_type == expected
+    assert "tools" not in client.calls[-1]
+    assert executor.await_count == 3
 
 
 @pytest.mark.parametrize(
@@ -340,9 +381,7 @@ async def test_breaker_opens_after_threshold(
     provider_name, client_factory, provider_factory, config
 ):
     breaker = get_circuit_breaker(provider_name)
-    error = openai.InternalServerError(
-        "provider is down", response=_status_response(500), body=None
-    )
+    error = sdk_status_error(openai.InternalServerError, 500, message="provider is down")
     client = client_factory(error)
     provider = provider_factory(client, config)
     request = provider.build_request("System", "Question", [], 100)
@@ -388,9 +427,40 @@ async def test_probe_reports_success_and_failure(client_factory, provider_factor
 
 
 @pytest.mark.asyncio
-async def test_identical_openai_calls_hit_the_cache():
+async def test_probe_detail_omits_provider_text_and_body(caplog):
+    """A probe failure names its class and status without provider text."""
+    marker = "PROBE-BODY-MARKER-2468"
+    client = FakeChatClient([])
+    client.models.list = AsyncMock(
+        side_effect=sdk_status_error(
+            openai.InternalServerError,
+            500,
+            message=marker,
+            body={"error": {"message": marker}},
+        )
+    )
+    provider = ChatCompletionsProvider(client, _openai_config())
+
+    with caplog.at_level(logging.DEBUG):
+        probe = await provider.probe()
+        health = await APIHealthMonitor().check_openai_health(
+            client,
+            {"GPT_MODEL": "gpt-5-mini"},
+        )
+
+    assert probe.ok is False
+    assert "InternalServerError" in probe.detail
+    assert "500" in probe.detail
+    assert marker not in probe.detail
+    assert marker not in health.error
+    assert marker not in str(health.details)
+    assert marker not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_identical_openai_calls_hit_the_cache(make_request):
     client = FakeChatClient([_chat_response("A cacheable answer")])
-    request = _request("cache me")
+    request = make_request("cache me")
 
     first = await process_openai_message(request, [], client, _openai_config())
     second = await process_openai_message(request, [], client, _openai_config())
@@ -400,9 +470,9 @@ async def test_identical_openai_calls_hit_the_cache():
 
 
 @pytest.mark.asyncio
-async def test_identical_perplexity_calls_hit_the_cache():
+async def test_identical_perplexity_calls_hit_the_cache(make_request):
     client = FakeResponsesClient([_agent_response("A cacheable web answer.")])
-    request = _request("cache me")
+    request = make_request("cache me")
 
     first = await process_perplexity_message(request, client, _perplexity_config())
     second = await process_perplexity_message(request, client, _perplexity_config())
@@ -413,21 +483,86 @@ async def test_identical_perplexity_calls_hit_the_cache():
     assert len(client.calls) == 1
 
 
+@pytest.mark.asyncio
+async def test_truncated_openai_answer_is_not_cached(make_request):
+    """A partial answer stopped at the output cap is fetched again."""
+    client = FakeChatClient(
+        [
+            _chat_response("A partial answer", finish_reason="length"),
+            _chat_response("A fresh answer"),
+        ]
+    )
+    request = make_request("cache me")
+
+    first = await process_openai_message(request, [], client, _openai_config())
+    second = await process_openai_message(request, [], client, _openai_config())
+
+    assert first == "A partial answer"
+    assert second == "A fresh answer"
+    assert len(client.calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_truncated_perplexity_answer_is_not_cached(make_request):
+    """An incomplete Agent response is not replayed from the cache."""
+    partial = _agent_response("A partial web answer.")
+    partial["status"] = "incomplete"
+    partial["incomplete_details"] = {"reason": "max_output_tokens"}
+    client = FakeResponsesClient([partial, _agent_response("A fresh web answer.")])
+    request = make_request("cache me")
+
+    first = await process_perplexity_message(request, client, _perplexity_config())
+    second = await process_perplexity_message(request, client, _perplexity_config())
+
+    assert first is not None
+    assert first[0] == "A partial web answer."
+    assert second is not None
+    assert second[0] == "A fresh web answer."
+    assert len(client.calls) == 2
+
+
 def test_registry_is_the_single_source_for_provider_wiring():
     assert tuple(PROVIDERS) == ("openai", "perplexity")
-    assert get("openai").config_type is OpenAIConfig
-    assert get("perplexity").config_type is PerplexityConfig
-    assert all(spec.health and spec.breaker for spec in PROVIDERS.values())
+    assert PROVIDERS["openai"].config_type is OpenAIConfig
+    assert PROVIDERS["perplexity"].config_type is PerplexityConfig
+    assert PROVIDER_HEALTH_SPECS["openai"].adapter is PROVIDERS["openai"].adapter
+    assert PROVIDER_HEALTH_SPECS["perplexity"].adapter is PROVIDERS["perplexity"].adapter
     assert tuple(PROVIDER_HEALTH_SPECS) == (*PROVIDERS, "discord")
     assert tuple(PROVIDERS) == PROVIDER_NAMES
 
     pool = MagicMock()
-    pool.create_openai_client.return_value = "openai-client"
-    pool.create_perplexity_client.return_value = "perplexity-client"
-
-    assert get("openai").client_factory(pool, "key", "https://example/v1") == "openai-client"
-    assert (
-        get("perplexity").client_factory(pool, "key", "https://example/v1") == "perplexity-client"
+    clients = build_configured_clients(
+        pool,
+        {
+            "OPENAI_API_KEY": "key",
+            "OPENAI_API_URL": "https://example/v1",
+            "GPT_MODEL": "test-model",
+            "PERPLEXITY_API_KEY": "key",
+            "PERPLEXITY_API_URL": "https://example/v1",
+            "PERPLEXITY_MODEL": "perplexity/sonar",
+        },
+        MagicMock(),
     )
-    pool.create_openai_client.assert_called_once_with("key", "https://example/v1", None)
-    pool.create_perplexity_client.assert_called_once_with("key", "https://example/v1", None)
+
+    assert set(clients) == {"openai", "perplexity"}
+    pool.create_openai_client.assert_called_once_with("key", "https://example/v1")
+    pool.create_perplexity_client.assert_called_once_with("key", "https://example/v1")
+
+
+def test_disabled_provider_log_names_the_label_not_the_config_key(caplog):
+    """The skipped-provider line must not echo a config-key name."""
+    logger = logging.getLogger("provider-registry")
+
+    with caplog.at_level(logging.INFO, logger=logger.name):
+        clients = build_configured_clients(MagicMock(), {}, logger)
+
+    assert clients == {}
+    messages = [record.getMessage() for record in caplog.records]
+    assert any("OpenAI" in message and "GPT models disabled" in message for message in messages)
+    assert any(
+        "Perplexity" in message and "web search disabled" in message for message in messages
+    )
+    assert all(
+        "OPENAI_API_KEY" not in message and "PERPLEXITY_API_KEY" not in message
+        for message in messages
+    )

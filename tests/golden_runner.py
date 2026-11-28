@@ -16,11 +16,9 @@ import discord
 
 from src.discord_embeds import citation_embed_formatter
 from src.message_splitter import send_split_message, send_split_message_with_embed
-from src.perplexity_processing import (
-    _build_api_params,
-    _normalize_citation_text,
-    format_citations_for_discord,
-)
+from src.models import PerplexityConfig
+from src.perplexity_processing import format_citations_for_discord
+from src.providers.perplexity import AgentResponsesProvider, _normalize_citation_text
 from tests.golden_cases import (
     CASES_BY_SURFACE,
     SURFACE_API_PARAMS,
@@ -45,6 +43,7 @@ USER_ID = 987654321
 USER_NAME = "test_user"
 USER_MENTION = "<@987654321>"
 CHANNEL_ID = 123456789
+MESSAGE_ID = 111222333
 
 
 @dataclass
@@ -57,16 +56,13 @@ class Replay:
 
 
 class _Recorder:
-    """Capture send/reply calls in the exact order they happen."""
+    """Capture send calls in the exact order they happen."""
 
     def __init__(self) -> None:
         self.calls: list[dict[str, Any]] = []
 
     async def send(self, *args: Any, **kwargs: Any) -> None:
         self.calls.append({"method": "send", "args": args, "kwargs": kwargs})
-
-    async def reply(self, *args: Any, **kwargs: Any) -> None:
-        self.calls.append({"method": "reply", "args": args, "kwargs": kwargs})
 
 
 def _make_channel(recorder: _Recorder) -> AsyncMock:
@@ -77,16 +73,26 @@ def _make_channel(recorder: _Recorder) -> AsyncMock:
     return channel
 
 
-def _make_original_message(recorder: _Recorder) -> MagicMock:
+def _make_original_message() -> MagicMock:
     author = MagicMock()
     author.id = USER_ID
     author.name = USER_NAME
     author.mention = USER_MENTION
 
     original_message = MagicMock(spec=discord.Message)
+    original_message.id = MESSAGE_ID
+    original_message.channel = MagicMock(id=CHANNEL_ID)
     original_message.author = author
-    original_message.reply = recorder.reply
     original_message.content = "Hello, bot!"
+
+    def to_reference(*, fail_if_not_exists: bool = True, **_kwargs) -> discord.MessageReference:
+        return discord.MessageReference(
+            message_id=MESSAGE_ID,
+            channel_id=CHANNEL_ID,
+            fail_if_not_exists=fail_if_not_exists,
+        )
+
+    original_message.to_reference = to_reference
     return original_message
 
 
@@ -111,6 +117,12 @@ def _serialize_allowed_mentions(value: discord.AllowedMentions) -> dict[str, Any
 def _serialize_value(value: Any) -> Any:
     if isinstance(value, discord.AllowedMentions):
         return _serialize_allowed_mentions(value)
+    if isinstance(value, discord.MessageReference):
+        return {
+            "message_id": value.message_id,
+            "channel_id": value.channel_id,
+            "fail_if_not_exists": bool(value.fail_if_not_exists),
+        }
     if isinstance(value, discord.Embed):
         return value.to_dict()
     return value
@@ -145,7 +157,7 @@ async def replay_case(case: dict[str, Any]) -> Replay:
     recorder = _Recorder()
     channel = _make_channel(recorder)
     inputs = case["inputs"]
-    original_message = _make_original_message(recorder) if inputs.get("original_message") else None
+    original_message = _make_original_message() if inputs.get("original_message") else None
     deps = {"logger": MagicMock()}
     surface = case["surface"]
 
@@ -200,13 +212,18 @@ async def replay_case(case: dict[str, Any]) -> Replay:
             "field_count": len(embed.fields),
         }
     elif surface == SURFACE_API_PARAMS:
-        result = _build_api_params(
-            inputs["model"],
+        config = PerplexityConfig(
+            model=inputs["model"],
+            output_tokens=inputs["tokens"],
+        )
+        provider = AgentResponsesProvider(MagicMock(), config)
+        request = provider.build_request(
             inputs["system"],
             inputs["user_msg"],
+            inputs.get("history"),
             inputs["tokens"],
-            history=inputs.get("history"),
         )
+        result = provider._api_params(request)
     else:  # pragma: no cover - guarded by the fixed surface list
         msg = f"Unknown golden surface: {surface}"
         raise ValueError(msg)

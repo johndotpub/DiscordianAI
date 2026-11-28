@@ -11,6 +11,8 @@ import httpx
 import pytest
 
 from src import openai_processing, web_tools
+from src.providers import openai_chat
+from src.providers.base import object_field
 from src.routing import build_router
 from src.routing.clef import ClefRouter
 from src.routing.heuristic import HeuristicRouter
@@ -151,7 +153,7 @@ async def test_tool_arguments_never_reach_the_debug_log(monkeypatch, caplog):
     }
 
     with caplog.at_level(logging.DEBUG):
-        result = await openai_processing._execute_web_tool_call(
+        result = await openai_chat._execute_web_tool_call(
             call,
             api_key="k",
             base_url="https://ollama.com",
@@ -230,20 +232,20 @@ async def test_web_fetch_output_is_truncated(monkeypatch):
 
 
 def test_object_field_reads_mapping_and_object():
-    assert openai_processing._object_field({"a": 1}, "a") == 1
-    assert openai_processing._object_field(SimpleNamespace(a=2), "a") == 2
-    assert openai_processing._object_field({}, "missing", "dflt") == "dflt"
+    assert object_field({"a": 1}, "a") == 1
+    assert object_field(SimpleNamespace(a=2), "a") == 2
+    assert object_field({}, "missing", "dflt") == "dflt"
 
 
 def test_tool_result_ok_handles_unparseable_payload():
-    assert openai_processing._tool_result_ok("not json at all") is True
-    assert openai_processing._tool_result_ok('{"error": "x"}') is False
-    assert openai_processing._tool_result_ok('{"ok": true}') is True
+    assert openai_chat._tool_result_ok("not json at all") is True
+    assert openai_chat._tool_result_ok('{"error": "x"}') is False
+    assert openai_chat._tool_result_ok('{"ok": true}') is True
 
 
 def test_tool_call_payload_normalises_missing_fields():
     call = {"function": {"name": "web_search"}}
-    payload = openai_processing._tool_call_payload(call)
+    payload = openai_chat._tool_call_payload(call)
     assert payload["type"] == "function"
     assert payload["function"]["arguments"] == "{}"
 
@@ -319,33 +321,31 @@ class TestBuildRouterClefConfig:
     def test_invalid_threshold_falls_back_to_default(self, monkeypatch):
         monkeypatch.setenv("ROUTER_MODE", "clef")
         monkeypatch.setenv("ROUTER_CLEF_THRESHOLD", "not-a-number")
-        monkeypatch.setenv("OPENAI_API_KEY", "k")
+        monkeypatch.setenv("ROUTER_CLEF_API_KEY", "k")
         router = build_router({})
         assert isinstance(router, ClefRouter)
 
     def test_out_of_range_threshold_is_clamped(self, monkeypatch):
         monkeypatch.setenv("ROUTER_MODE", "clef")
         monkeypatch.setenv("ROUTER_CLEF_THRESHOLD", "9")
-        monkeypatch.setenv("OPENAI_API_KEY", "k")
+        monkeypatch.setenv("ROUTER_CLEF_API_KEY", "k")
         router = build_router({})
         assert router._threshold == 1.0
 
     def test_invalid_timeout_falls_back(self, monkeypatch):
         monkeypatch.setenv("ROUTER_MODE", "clef")
         monkeypatch.setenv("ROUTER_CLEF_TIMEOUT_MS", "-5")
-        monkeypatch.setenv("OPENAI_API_KEY", "k")
+        monkeypatch.setenv("ROUTER_CLEF_API_KEY", "k")
         router = build_router({})
         assert router._timeout_s == 2.0
 
     def test_empty_model_falls_back(self, monkeypatch):
         monkeypatch.setenv("ROUTER_MODE", "clef")
         monkeypatch.setenv("ROUTER_CLEF_MODEL", "  ")
-        monkeypatch.setenv("OPENAI_API_KEY", "k")
+        monkeypatch.setenv("ROUTER_CLEF_API_KEY", "k")
         router = build_router({})
         assert router._model == "clef"
 
     def test_clef_without_key_uses_heuristic(self, monkeypatch):
         monkeypatch.setenv("ROUTER_MODE", "clef")
-        monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-        monkeypatch.delenv("OLLAMA_API_KEY", raising=False)
         assert isinstance(build_router({}), HeuristicRouter)

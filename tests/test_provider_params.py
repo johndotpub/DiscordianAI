@@ -1,8 +1,11 @@
 """Provider-aware chat payload parameters."""
 
+from types import SimpleNamespace
+
 import pytest
 
-from src.openai_processing import _build_openai_api_params, _provider_family
+from src.models import OpenAIConfig
+from src.providers.openai_chat import ChatCompletionsProvider, _provider_family
 
 OLLAMA_BASE_URLS = [
     "https://ollama.com/v1/",
@@ -13,14 +16,21 @@ OPENAI_BASE_URL = "https://api.openai.com/v1/"
 
 
 def _params(base_url: str, reasoning_effort: str | None = "high") -> dict:
-    return _build_openai_api_params(
-        "test-model",
+    client = SimpleNamespace(base_url=base_url, api_key="")
+    config = OpenAIConfig(
+        model="test-model",
+        system_message="You are a helpful assistant.",
+        output_tokens=1000,
+        reasoning_effort=reasoning_effort or "",
+    )
+    provider = ChatCompletionsProvider(client, config)
+    request = provider.build_request(
         "You are a helpful assistant.",
         "Hello",
+        None,
         1000,
-        reasoning_effort=reasoning_effort,
-        base_url=base_url,
     )
+    return provider._api_params(request)
 
 
 @pytest.mark.parametrize("base_url", OLLAMA_BASE_URLS)
