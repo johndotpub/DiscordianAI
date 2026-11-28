@@ -1,14 +1,13 @@
 """Perplexity Agent API processing and Discord citation formatting.
 
-The request shape, provider call, and citation extraction live in
-:class:`src.providers.perplexity.AgentResponsesProvider`. This module keeps the
-public processing function, cache policy, Discord formatting, and the URL cleanup
-helper the adapter reuses while normalising citation text.
+The request shape, provider call, citation extraction, and bare-URL cleanup
+while normalising citation text live in :mod:`src.providers.perplexity`. This
+module keeps the public processing function, cache policy, and Discord
+formatting.
 """
 
 import hashlib
 import json
-import re
 from typing import Any
 
 from .api_context import api_call
@@ -79,22 +78,6 @@ def _perplexity_cache_key(
     return hashlib.sha256(
         json.dumps(key_data, ensure_ascii=False, sort_keys=True, default=str).encode()
     ).hexdigest()
-
-
-def _clean_bare_urls_safely(text: str, urls: list[str]) -> str:
-    """Safely remove bare URLs that aren't part of markdown links."""
-    url_set = set(urls)
-    if not url_set:
-        return text
-
-    alternatives = "|".join(re.escape(url) for url in dict.fromkeys(urls))
-    pattern = re.compile(rf"(?<!\]\()(?:{alternatives})(?!\s*\))")
-
-    def replace_url(match) -> str:
-        matched = match.group(0)
-        return "" if matched in url_set else matched
-
-    return pattern.sub(replace_url, text)
 
 
 def format_citations_for_discord(

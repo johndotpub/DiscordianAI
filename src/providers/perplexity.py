@@ -272,6 +272,22 @@ def _map_from_text_fallback(text: str, unique: list[str], target: dict[str, str]
                         untrusted.add(str(url).strip())
 
 
+def _clean_bare_urls_safely(text: str, urls: list[str]) -> str:
+    """Safely remove bare URLs that aren't part of markdown links."""
+    url_set = set(urls)
+    if not url_set:
+        return text
+
+    alternatives = "|".join(re.escape(url) for url in dict.fromkeys(urls))
+    pattern = re.compile(rf"(?<!\]\()(?:{alternatives})(?!\s*\))")
+
+    def replace_url(match) -> str:
+        matched = match.group(0)
+        return "" if matched in url_set else matched
+
+    return pattern.sub(replace_url, text)
+
+
 def _normalize_citation_text(text: str, citations: dict[str, str]) -> str:
     """Normalize response text to numbered markers only (no visible URLs)."""
     if not citations:
@@ -285,10 +301,6 @@ def _normalize_citation_text(text: str, citations: dict[str, str]) -> str:
         return f"[{num}]" if citations.get(num) == url else match.group(0)
 
     text = re.sub(r"\[(\d+)\]\((https?://[^)]+)\)", replace_markdown, text)
-
-    from src.perplexity_processing import (  # noqa: PLC0415 - shared formatting helper
-        _clean_bare_urls_safely,
-    )
 
     text = _clean_bare_urls_safely(text, urls_for_cleanup)
 
