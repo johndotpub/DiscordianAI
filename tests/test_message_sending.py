@@ -173,21 +173,7 @@ class TestSendFormattedMessage:
     @pytest.mark.asyncio
     async def test_truncated_embed_failure_still_delivers_split_text(self):
         """An embed rejection on the truncated path must fall back to text."""
-
-        class EmbedRejectingChannel:
-            def __init__(self):
-                self.text_chunks = []
-
-            async def send(self, content, **kwargs):
-                if "embed" in kwargs:
-                    response = MagicMock()
-                    response.status = 400
-                    response.reason = "Bad Request"
-                    raise discord.HTTPException(response, "embed rejected")
-                self.text_chunks.append(content)
-                return MagicMock()
-
-        channel = EmbedRejectingChannel()
+        channel = _RecordingChannel(fail_on=1)
         message = "[1] " + ("A" * 4000)
         embed = discord.Embed(description="[1] " + ("A" * 3900))
         embed_data = {
@@ -198,16 +184,13 @@ class TestSendFormattedMessage:
         }
         deps = {"logger": MagicMock()}
 
-        try:
-            await send_formatted_message(
-                channel,
-                message,
-                deps,
-                embed_data=embed_data,
-                truncated=True,
-            )
-        except discord.HTTPException as exc:
-            pytest.fail(f"truncated delivery raised instead of falling back: {exc}")
+        await send_formatted_message(
+            channel,
+            message,
+            deps,
+            embed_data=embed_data,
+            truncated=True,
+        )
 
         assert channel.text_chunks
         assert all(len(chunk) <= 2000 for chunk in channel.text_chunks)

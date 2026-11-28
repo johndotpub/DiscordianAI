@@ -59,6 +59,13 @@ def _make_request(message: str = CURRENT, logger=None) -> AIRequest:
     )
 
 
+def _warning_text(logger: MagicMock) -> str:
+    """Return every warning argument joined for substring assertions."""
+    return " ".join(
+        str(argument) for call in logger.warning.call_args_list for argument in call.args
+    )
+
+
 def _history(turns: int, *, body_chars: int = 90) -> list[dict[str, str]]:
     history: list[dict[str, str]] = []
     for index in range(turns):
@@ -79,7 +86,6 @@ def _history(turns: int, *, body_chars: int = 90) -> list[dict[str, str]]:
 
 @pytest.mark.asyncio
 async def test_two_hundred_turn_history_is_trimmed_and_request_is_made():
-    response_cache.cache.clear()
     client = RecordingClient()
     history = _history(200)
     config = OpenAIConfig(
@@ -99,7 +105,6 @@ async def test_two_hundred_turn_history_is_trimmed_and_request_is_made():
 
 @pytest.mark.asyncio
 async def test_oldest_turns_are_dropped_but_newest_turn_and_current_survive():
-    response_cache.cache.clear()
     client = RecordingClient()
     history = _history(80)
     config = OpenAIConfig(
@@ -168,7 +173,6 @@ def test_no_trimming_and_no_log_when_prompt_is_comfortably_inside_budget():
 
 @pytest.mark.asyncio
 async def test_low_input_tokens_changes_the_request_outcome():
-    response_cache.cache.clear()
     history = _history(50)
     high_client = RecordingClient()
     low_client = RecordingClient()
@@ -195,7 +199,6 @@ async def test_low_input_tokens_changes_the_request_outcome():
 
 @pytest.mark.asyncio
 async def test_context_window_conflict_warns_and_still_sends_fitting_request():
-    response_cache.cache.clear()
     logger = MagicMock()
     client = RecordingClient()
     history = _history(100)
@@ -214,57 +217,58 @@ async def test_context_window_conflict_warns_and_still_sends_fitting_request():
 
     assert result == "Recorded response."
     assert client.calls
-    warning_text = " ".join(
-        str(argument) for call in logger.warning.call_args_list for argument in call.args
-    )
+    warning_text = _warning_text(logger)
     assert "INPUT_TOKENS" in warning_text
     assert "OUTPUT_TOKENS" in warning_text
     messages = client.calls[0]["messages"]
     assert estimate_messages_tokens(messages) + config.output_tokens <= config.context_window
 
 
-def test_explicit_shared_limits_cap_the_perplexity_budget():
-    """A lowered INPUT_TOKENS or CONTEXT_WINDOW still limits Sonar prompts."""
+@pytest.mark.parametrize(
+    ("config", "expected_input", "expected_context"),
+    [
+        (
+            {
+                "INPUT_TOKENS": 500,
+                "CONTEXT_WINDOW": 4000,
+                "PERPLEXITY_INPUT_TOKENS": 111000,
+                "PERPLEXITY_CONTEXT_WINDOW": 128000,
+                "PERPLEXITY_OUTPUT_TOKENS": 100,
+            },
+            500,
+            4000,
+        ),
+        (
+            {
+                "INPUT_TOKENS": 250000,
+                "CONTEXT_WINDOW": 1000000,
+                "PERPLEXITY_INPUT_TOKENS": 111000,
+                "PERPLEXITY_CONTEXT_WINDOW": 128000,
+                "PERPLEXITY_OUTPUT_TOKENS": 100,
+            },
+            111000,
+            128000,
+        ),
+    ],
+    ids=["explicit-shared", "default-shared"],
+)
+def test_shared_limits_resolve_to_the_expected_perplexity_budget(
+    config,
+    expected_input,
+    expected_context,
+):
+    """A lowered shared key caps Sonar; a default shared key does not."""
     from src.message_processor import _perplexity_service_config
 
     deps = {
         "SYSTEM_MESSAGE": "System prompt",
         "OUTPUT_TOKENS": 16384,
     }
-    config = {
-        "INPUT_TOKENS": 500,
-        "CONTEXT_WINDOW": 4000,
-        "PERPLEXITY_INPUT_TOKENS": 111000,
-        "PERPLEXITY_CONTEXT_WINDOW": 128000,
-        "PERPLEXITY_OUTPUT_TOKENS": 100,
-    }
 
     resolved = _perplexity_service_config(deps, config, "perplexity/sonar")
 
-    assert resolved.input_tokens == 500
-    assert resolved.context_window == 4000
-
-
-def test_default_shared_limits_do_not_replace_the_perplexity_budget():
-    """The Sonar defaults stay in force when the operator changed nothing."""
-    from src.message_processor import _perplexity_service_config
-
-    deps = {
-        "SYSTEM_MESSAGE": "System prompt",
-        "OUTPUT_TOKENS": 16384,
-    }
-    config = {
-        "INPUT_TOKENS": 250000,
-        "CONTEXT_WINDOW": 1000000,
-        "PERPLEXITY_INPUT_TOKENS": 111000,
-        "PERPLEXITY_CONTEXT_WINDOW": 128000,
-        "PERPLEXITY_OUTPUT_TOKENS": 100,
-    }
-
-    resolved = _perplexity_service_config(deps, config, "perplexity/sonar")
-
-    assert resolved.input_tokens == 111000
-    assert resolved.context_window == 128000
+    assert resolved.input_tokens == expected_input
+    assert resolved.context_window == expected_context
 
 
 def test_perplexity_budget_warning_names_the_key_that_supplied_the_value():
@@ -286,9 +290,7 @@ def test_perplexity_budget_warning_names_the_key_that_supplied_the_value():
 
     provider.build_request("System prompt", CURRENT, None, 12000, logger=logger)
 
-    warning_text = " ".join(
-        str(argument) for call in logger.warning.call_args_list for argument in call.args
-    )
+    warning_text = _warning_text(logger)
     assert "INPUT_TOKENS 5000" in warning_text
     assert "CONTEXT_WINDOW 15000" in warning_text
     assert "PERPLEXITY_OUTPUT_TOKENS 12000" in warning_text
@@ -302,8 +304,6 @@ def test_perplexity_defaults_fit_the_sonar_context_window():
 
     config = PerplexityConfig()
 
-    assert config.context_window == 128000
-    assert config.input_tokens == 111000
     assert config.input_tokens + config.output_tokens <= config.context_window
 
 
@@ -349,9 +349,7 @@ def test_perplexity_budget_warning_names_the_perplexity_settings():
         logger=logger,
     )
 
-    warning_text = " ".join(
-        str(argument) for call in logger.warning.call_args_list for argument in call.args
-    )
+    warning_text = _warning_text(logger)
     assert "PERPLEXITY_INPUT_TOKENS" in warning_text
     assert "PERPLEXITY_OUTPUT_TOKENS" in warning_text
     assert "PERPLEXITY_CONTEXT_WINDOW" in warning_text

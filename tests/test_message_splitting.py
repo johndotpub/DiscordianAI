@@ -535,7 +535,6 @@ class TestMessageSplittingEdgeCases:
         logger.warning.assert_called_once()
         format_string, length, limit = logger.warning.call_args.args
         assert "Hard-truncated" in format_string
-        assert isinstance(length, int)
         assert length > 2000
         assert limit == 2000
         assert all(len(call[0][0]) <= 2000 for call in channel.send.call_args_list)

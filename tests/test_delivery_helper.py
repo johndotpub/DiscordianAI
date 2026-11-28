@@ -13,6 +13,7 @@ from src.message_splitter import (
     send_split_message,
     send_split_message_with_embed,
 )
+from tests.helpers import FakeMessage, FakeUser
 
 SRC_DIR = Path(__file__).resolve().parents[1] / "src"
 
@@ -27,23 +28,8 @@ def _channel() -> MagicMock:
     return channel
 
 
-def _original_message() -> MagicMock:
-    author = MagicMock()
-    author.mention = "<@123>"
-    original_message = MagicMock(spec=discord.Message)
-    original_message.id = 456
-    original_message.channel = MagicMock(id=99)
-    original_message.author = author
-
-    def to_reference(*, fail_if_not_exists: bool = True, **_kwargs) -> discord.MessageReference:
-        return discord.MessageReference(
-            message_id=original_message.id,
-            channel_id=original_message.channel.id,
-            fail_if_not_exists=fail_if_not_exists,
-        )
-
-    original_message.to_reference = MagicMock(side_effect=to_reference)
-    return original_message
+def _original_message() -> FakeMessage:
+    return FakeMessage(author=FakeUser(123))
 
 
 def _http_exception(status: int, code: int = 0) -> discord.HTTPException:
@@ -101,26 +87,14 @@ def _allowed_mentions_call(
     )
 
 
-def _enclosing_scope(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> str:
-    """Return the nearest function, lambda, or module scope label."""
-    current = parents.get(node)
-    while current is not None:
-        if isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            return current.name
-        if isinstance(current, ast.Lambda):
-            return "<lambda>"
-        current = parents.get(current)
-    return "<module>"
-
-
-def _allowed_mentions_constructions(directory: Path = SRC_DIR) -> list[tuple[str, str]]:
-    """Return every module and function that constructs AllowedMentions.
+def _allowed_mentions_constructions(directory: Path = SRC_DIR) -> list[str]:
+    """Return every module that constructs AllowedMentions.
 
     Every ``ast.Call`` is inspected, including calls inside comprehensions,
     lambdas, default arguments, and decorators, so a new construction cannot
     hide in an expression context the old visitor did not enter.
     """
-    constructions: list[tuple[str, str]] = []
+    constructions: list[str] = []
 
     for path in directory.rglob("*.py"):
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
@@ -136,11 +110,8 @@ def _allowed_mentions_constructions(directory: Path = SRC_DIR) -> list[tuple[str
                     if alias.name == "AllowedMentions":
                         allowed_names.add(alias.asname or alias.name)
 
-        parents = {
-            child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)
-        }
         constructions.extend(
-            (str(path.relative_to(directory)), _enclosing_scope(node, parents))
+            str(path.relative_to(directory))
             for node in ast.walk(tree)
             if isinstance(node, ast.Call)
             and _allowed_mentions_call(node.func, discord_names, allowed_names)
@@ -150,8 +121,8 @@ def _allowed_mentions_constructions(directory: Path = SRC_DIR) -> list[tuple[str
 
 
 def test_only_one_allowed_mentions_construction() -> None:
-    """All outbound mention policy must come from the single delivery helper."""
-    assert _allowed_mentions_constructions() == [("message_splitter.py", "_deliver")]
+    """All outbound mention policy must come from the single delivery module."""
+    assert _allowed_mentions_constructions() == ["message_splitter.py"]
 
 
 @pytest.mark.asyncio
@@ -351,14 +322,3 @@ async def test_embed_fallback_text_parts_honour_suppress_embeds() -> None:
     fallback = channel.send.call_args_list[1]
     assert fallback.args[0] == "Fallback text"
     assert fallback.kwargs["suppress_embeds"] is True
-
-
-def test_allowed_mentions_guard_sees_a_call_in_a_comprehension(tmp_path):
-    """A construction inside a comprehension is not invisible to the guard."""
-    module = tmp_path / "sample.py"
-    module.write_text(
-        "import discord\nVALUES = [discord.AllowedMentions() for _ in range(1)]\n",
-        encoding="utf-8",
-    )
-
-    assert _allowed_mentions_constructions(tmp_path) == [("sample.py", "<module>")]

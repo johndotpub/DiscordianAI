@@ -58,16 +58,13 @@ class Replay:
 
 
 class _Recorder:
-    """Capture send/reply calls in the exact order they happen."""
+    """Capture send calls in the exact order they happen."""
 
     def __init__(self) -> None:
         self.calls: list[dict[str, Any]] = []
 
     async def send(self, *args: Any, **kwargs: Any) -> None:
         self.calls.append({"method": "send", "args": args, "kwargs": kwargs})
-
-    async def reply(self, *args: Any, **kwargs: Any) -> None:
-        self.calls.append({"method": "reply", "args": args, "kwargs": kwargs})
 
 
 def _make_channel(recorder: _Recorder) -> AsyncMock:
@@ -78,7 +75,7 @@ def _make_channel(recorder: _Recorder) -> AsyncMock:
     return channel
 
 
-def _make_original_message(recorder: _Recorder) -> MagicMock:
+def _make_original_message() -> MagicMock:
     author = MagicMock()
     author.id = USER_ID
     author.name = USER_NAME
@@ -88,7 +85,6 @@ def _make_original_message(recorder: _Recorder) -> MagicMock:
     original_message.id = MESSAGE_ID
     original_message.channel = MagicMock(id=CHANNEL_ID)
     original_message.author = author
-    original_message.reply = recorder.reply
     original_message.content = "Hello, bot!"
 
     def to_reference(*, fail_if_not_exists: bool = True, **_kwargs) -> discord.MessageReference:
@@ -163,7 +159,7 @@ async def replay_case(case: dict[str, Any]) -> Replay:
     recorder = _Recorder()
     channel = _make_channel(recorder)
     inputs = case["inputs"]
-    original_message = _make_original_message(recorder) if inputs.get("original_message") else None
+    original_message = _make_original_message() if inputs.get("original_message") else None
     deps = {"logger": MagicMock()}
     surface = case["surface"]
 

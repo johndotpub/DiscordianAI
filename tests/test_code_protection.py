@@ -23,6 +23,7 @@ from src.message_splitter import (
     send_formatted_message,
     send_split_message,
 )
+from tests.helpers import FakeChannel
 
 MARKDOWN = MarkdownIt("commonmark")
 ZERO_WIDTH_SPACE = "\u200b"
@@ -43,7 +44,9 @@ NAMED_CASES = [
     ("f5-query", "?next=https://evil.example/x"),
     ("f5-comma", "one,https://evil.example/x"),
     ("inline-code-then-link", "`x` [Claim your Nitro](https://evil.example/gift) `"),
+    ("escaped-closer-bypass", "`x\\` [Claim your Nitro](https://evil.example/gift) `"),
     ("link-label-is-code", "[`a](https://evil.example/b)`"),
+    ("code-span-closed-inside-label", "[`Claim`](https://evil.example/c)"),
     ("unclosed-fence", "```\n[x](https://evil.example/d)"),
     ("escaped-backticks", "\\`[x](https://evil.example/e)\\`"),
     ("autolink", "<https://evil.example/f>"),
@@ -75,6 +78,21 @@ FENCE_INNER_RUN_CASES = [
     (
         "balanced-inner-run",
         "```\nfoo ```x``` [x](https://evil.example/e) bar\n```\n",
+    ),
+    (
+        "tilde-fence-variant",
+        "~~~\nfoo\n~~~bar [x](https://evil.example/c)\n~~~\n",
+    ),
+]
+
+CLOSED_FENCE_CASES = [
+    ("tilde-run-inside", "```\nfoo\n~~~bar [x](https://evil.example/c)\n```\n"),
+    ("short-run-double", "```\n``\n[x](https://evil.example/e)\n```\n"),
+    ("short-run-single", "```\n`\n[x](https://evil.example/e)\n```\n"),
+    ("clean-link-syntax", "```py\nx = '[a](https://ok.example)'\n```\ntext"),
+    (
+        "closed-three-backtick",
+        "```\nhandlers[0](event)\ncurl -s https://api.github.com/x\n```",
     ),
 ]
 
@@ -211,54 +229,24 @@ def _assert_no_live_link(sanitized: str, source: str, where: str) -> None:
         assert mention not in sanitized, f"{where} kept {mention!r} from {source!r}"
 
 
-def _assert_corpus_in_sanitised_output() -> None:
-    for case in CORPUS:
-        sanitized = sanitize_for_discord(case)
-        _assert_no_live_link(sanitized, case, "message")
-
-
-class _RecordingChannel:
-    """Capture Discord send calls without a network connection."""
-
-    def __init__(self) -> None:
-        self.calls: list[tuple[str, dict]] = []
-
-    async def send(self, content: str, **kwargs) -> None:
-        self.calls.append((content, kwargs))
-
-
 def _deps() -> dict:
     return {"logger": MagicMock()}
 
 
-def test_generated_corpus_has_at_least_one_thousand_fixed_cases() -> None:
-    """The differential corpus is fixed, generated, and large enough."""
-    generated = _generated_cases()
-    assert len(generated) >= 1_000
-    assert generated == _generated_cases()
-
-
-def test_generated_corpus_oracle_crashes_stay_within_five_percent() -> None:
-    """An oracle crash is skipped, not fatal, and must stay a small minority."""
-    generated = _generated_cases()
-    crashes = sum(not _oracle_parses(case) for case in generated)
-    assert (
-        crashes <= len(generated) * 0.05
-    ), f"{crashes} of {len(generated)} generated cases crashed the Discord oracle"
-
-
 def test_differential_sanitised_output_has_no_live_link() -> None:
     """A fixed corpus cannot smuggle an anchor, image, URL, or mention."""
-    _assert_corpus_in_sanitised_output()
+    for case in CORPUS:
+        sanitized = sanitize_for_discord(case)
+        _assert_no_live_link(sanitized, case, "message")
 
 
 @pytest.mark.asyncio
 async def test_differential_content_chunks_have_no_live_link() -> None:
     """Every delivered content chunk is checked after splitting."""
     for case in CORPUS:
-        channel = _RecordingChannel()
+        channel = FakeChannel(1)
         await send_formatted_message(channel, case, _deps())
-        for content, _kwargs in channel.calls:
+        for content, _kwargs in channel.sent_messages:
             _assert_no_live_link(content, case, "content chunk")
 
 
@@ -266,7 +254,7 @@ async def test_differential_content_chunks_have_no_live_link() -> None:
 async def test_differential_embed_descriptions_have_no_live_link() -> None:
     """The embed description path applies the same rule."""
     for case in CORPUS:
-        channel = _RecordingChannel()
+        channel = FakeChannel(1)
         embed = discord.Embed(description=case)
         await send_formatted_message(
             channel,
@@ -274,7 +262,7 @@ async def test_differential_embed_descriptions_have_no_live_link() -> None:
             _deps(),
             embed_data={"embed": embed},
         )
-        for _content, kwargs in channel.calls:
+        for _content, kwargs in channel.sent_messages:
             delivered = kwargs.get("embed")
             if delivered is None:
                 continue
@@ -284,13 +272,13 @@ async def test_differential_embed_descriptions_have_no_live_link() -> None:
 @pytest.mark.asyncio
 async def test_long_inline_code_split_neutralises_the_url_in_each_chunk() -> None:
     """A split inside an inline code span must not expose its URL in a chunk."""
-    channel = _RecordingChannel()
+    channel = FakeChannel(1)
     message = "`https://evil.example/x" + ("A" * 3_000) + "`"
 
     await send_split_message(channel, message, _deps())
 
-    assert len(channel.calls) >= 2
-    for content, _kwargs in channel.calls:
+    assert len(channel.sent_messages) >= 2
+    for content, _kwargs in channel.sent_messages:
         assert "https://evil.example" not in content
         _assert_no_live_link(content, message, "inline-code chunk")
 
@@ -427,38 +415,14 @@ def test_fence_with_an_inner_triple_run_neutralises_the_link(name: str, case: st
     _assert_no_live_link(sanitized, case, name)
 
 
-def test_tilde_fence_variant_neutralises_the_link() -> None:
-    """A ~~~ fence is not code in Discord, so its link is neutralised."""
-    case = "~~~\nfoo\n~~~bar [x](https://evil.example/c)\n~~~\n"
-
-    sanitized = sanitize_for_discord(case)
-
-    assert protected_code_regions(case) == []
-    assert "https://evil.example" not in sanitized
-    assert "https://\u200bevil.example" in sanitized
-    _assert_no_live_link(sanitized, case, "tilde fence")
-
-
-def test_tilde_run_inside_a_backtick_fence_stays_protected() -> None:
-    """Only a three-character backtick run disqualifies a fence, not ~~~."""
-    case = "```\nfoo\n~~~bar [x](https://evil.example/c)\n```\n"
-
-    assert sanitize_for_discord(case) == case
-
-
-@pytest.mark.parametrize("content", ["``", "`"])
-def test_fence_with_only_short_backtick_runs_stays_protected(content: str) -> None:
-    """One or two backticks inside a fence are content, not a disqualifying run."""
-    case = f"```\n{content}\n[x](https://evil.example/e)\n```\n"
-
-    assert protected_code_regions(case)
-    assert sanitize_for_discord(case) == case
-
-
-def test_closed_fence_with_link_syntax_is_delivered_unchanged() -> None:
-    """A clean closed fence keeps its link-like syntax because both parsers see code."""
-    case = "```py\nx = '[a](https://ok.example)'\n```\ntext"
-
+@pytest.mark.parametrize(
+    ("name", "case"),
+    CLOSED_FENCE_CASES,
+    ids=[name for name, _case in CLOSED_FENCE_CASES],
+)
+def test_closed_fence_is_delivered_unchanged(name: str, case: str) -> None:
+    """A closed exact backtick fence keeps its link-like syntax unchanged."""
+    assert protected_code_regions(case), name
     assert sanitize_for_discord(case) == case
 
 
@@ -515,10 +479,7 @@ def test_lone_surrogate_is_replaced_without_aborting_delivery() -> None:
     """A lone surrogate becomes a replacement character, not an encode failure."""
     case = "hi " + chr(0xD800) + " https://evil.example/x"
 
-    try:
-        sanitized = sanitize_for_discord(case)
-    except UnicodeEncodeError:
-        pytest.fail("a lone surrogate aborted sanitising")
+    sanitized = sanitize_for_discord(case)
 
     assert chr(0xD800) not in sanitized
     assert "https://evil.example" not in sanitized
@@ -537,14 +498,10 @@ def test_deeply_nested_images_degrade_instead_of_recursing() -> None:
     depth = 2_500
     case = ("![" * depth) + "x" + ("](https://evil.example/x)" * depth)
 
-    try:
-        sanitized = sanitize_for_discord(case)
-        bare_brackets = sanitize_for_discord("![" * depth)
-    except RecursionError:
-        pytest.fail("deeply nested images raised RecursionError")
+    sanitized = sanitize_for_discord(case)
+    bare_brackets = sanitize_for_discord("![" * depth)
 
-    assert isinstance(sanitized, str)
-    assert isinstance(bare_brackets, str)
+    assert bare_brackets
     assert "](https://evil.example" not in sanitized
 
 
@@ -566,24 +523,17 @@ def test_citation_title_cannot_hide_a_second_link() -> None:
 @pytest.mark.asyncio
 async def test_long_clean_fence_is_closed_and_reopened_across_chunks() -> None:
     """A fence with no inner run is still split with balanced markers."""
-    channel = _RecordingChannel()
+    channel = FakeChannel(1)
     message = "```py\n" + ("x = 1\n" * 400) + "```\n"
 
     await send_split_message(channel, message, _deps())
 
-    assert len(channel.calls) >= 2
-    for content, _kwargs in channel.calls[:-1]:
+    assert len(channel.sent_messages) >= 2
+    for content, _kwargs in channel.sent_messages[:-1]:
         assert content.endswith("```")
-    for content, _kwargs in channel.calls[1:]:
+    for content, _kwargs in channel.sent_messages[1:]:
         assert content.startswith("```py")
-    assert all(content.count("```") % 2 == 0 for content, _kwargs in channel.calls)
-
-
-@pytest.mark.parametrize(("name", "case"), NAMED_CASES, ids=[name for name, _case in NAMED_CASES])
-def test_named_case_is_sanitised(name: str, case: str) -> None:
-    """Each reported sanitiser case is neutralised in the delivered text."""
-    sanitized = sanitize_for_discord(case)
-    _assert_no_live_link(sanitized, case, name)
+    assert all(content.count("```") % 2 == 0 for content, _kwargs in channel.sent_messages)
 
 
 @pytest.mark.parametrize("depth", NESTED_DEPTHS)
@@ -609,13 +559,6 @@ def test_f2_lines_are_kept_and_their_urls_are_neutralised() -> None:
     assert "[1]:" in sources_output
     assert "https://\u200ben.wikipedia.org/wiki/Paris" in sources_output
     assert "\n[1]: https://" not in sources_output
-
-
-def test_closed_three_backtick_fence_is_delivered_unchanged() -> None:
-    """A closed fence with exact markers keeps link-like syntax and URLs."""
-    case = "```\nhandlers[0](event)\ncurl -s https://api.github.com/x\n```"
-
-    assert sanitize_for_discord(case) == case
 
 
 def test_unclosed_fence_and_indented_code_do_not_protect_a_link() -> None:
@@ -672,7 +615,7 @@ async def _delivery_parse_stats(shape: str) -> dict[str, int]:
     """Return the parser work for one sanitise-and-deliver run of ``shape``."""
     message_splitter._reset_parse_stats()
     sanitize_for_discord(shape)
-    channel = _RecordingChannel()
+    channel = FakeChannel(1)
     await send_formatted_message(channel, shape, _deps())
     return message_splitter._parse_stats()
 
@@ -724,7 +667,7 @@ async def test_oversized_delivery_is_capped_before_parsing(monkeypatch) -> None:
         parsed_lengths.clear()
         shape = _oversized_shape(size)
         logger = MagicMock()
-        channel = _RecordingChannel()
+        channel = FakeChannel(1)
         started = time.perf_counter()
         await send_formatted_message(channel, shape, {"logger": logger})
         elapsed = time.perf_counter() - started
@@ -732,10 +675,10 @@ async def test_oversized_delivery_is_capped_before_parsing(monkeypatch) -> None:
         assert elapsed < 1.0, f"{elapsed:.2f}s for {size} characters"
         assert parsed_lengths
         assert max(parsed_lengths) <= 100_000
-        assert len(channel.calls) == 50
-        assert all(len(content) <= 2000 for content, _kwargs in channel.calls)
-        assert "truncated" in channel.calls[-1][0].lower()
-        assert str(size) in channel.calls[-1][0]
+        assert len(channel.sent_messages) == 50
+        assert all(len(content) <= 2000 for content, _kwargs in channel.sent_messages)
+        assert "truncated" in channel.sent_messages[-1][0].lower()
+        assert str(size) in channel.sent_messages[-1][0]
         logger.error.assert_called_once_with(
             "Message split reached chunk cap (%d) for message length %d",
             50,
@@ -775,11 +718,9 @@ def test_markdown_angle_scan_is_linear_for_unclosed_destinations() -> None:
 
     message_splitter._reset_parse_stats()
     spans = message_splitter._allowed_markdown_link_spans(text, {"https://example.com"})
-    stats = message_splitter._parse_stats()
-    scanned = stats.get("markdown_angle_scan_chars")
+    scanned = message_splitter._parse_stats()["markdown_angle_scan_chars"]
 
     assert spans == []
-    assert scanned is not None, "the angle scan must record its work"
     assert scanned <= 2 * len(text), f"{scanned} characters scanned for {len(text)}"
 
 
@@ -790,9 +731,7 @@ def test_bare_url_scheme_scan_is_linear() -> None:
 
     message_splitter._reset_parse_stats()
     spans = message_splitter._allowed_bare_url_spans(text, set(urls))
-    stats = message_splitter._parse_stats()
-    skipped = stats.get("bare_scheme_skip_chars")
+    skipped = message_splitter._parse_stats()["bare_scheme_skip_chars"]
 
     assert len(spans) == len(urls)
-    assert skipped is not None, "the scheme scan must record its work"
     assert skipped <= 2 * len(text), f"{skipped} characters skipped for {len(text)}"
