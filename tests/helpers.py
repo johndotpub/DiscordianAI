@@ -125,7 +125,6 @@ class FakeMessage:
         self.guild = guild
         self.mentions = list(mentions or [])
         self.content = content
-        self.replies: list[tuple[str, dict]] = []
 
     def to_reference(self, *, fail_if_not_exists: bool = True, **_kwargs):
         """Build the reply reference Discord uses to target this message."""
@@ -135,10 +134,6 @@ class FakeMessage:
             channel_id=int(channel_id) if channel_id is not None else 0,
             fail_if_not_exists=fail_if_not_exists,
         )
-
-    async def reply(self, content: str, **kwargs):
-        """Record one reply."""
-        self.replies.append((content, kwargs))
 
 
 def make_router_message(channel, *, author=None, mentions=None, guild=None, content="hello"):
@@ -468,17 +463,6 @@ def create_mock_channel(channel_id=67890, name="test-channel"):
     return channel
 
 
-def create_mock_message(content="test message", user=None, channel=None):
-    """Create a mock Discord message for testing."""
-    message = AsyncMock()
-    message.content = content
-    message.author = user or create_mock_user()
-    message.channel = channel or create_mock_channel()
-    message.mentions = []
-    message.embeds = []
-    return message
-
-
 def create_test_context(user_id=12345, username="testuser", display_name="Test User"):
     """Create a complete test context with user, conversation manager, and logger."""
     from unittest.mock import MagicMock
@@ -491,63 +475,6 @@ def create_test_context(user_id=12345, username="testuser", display_name="Test U
 
     return {"user": user, "conversation_manager": conversation_manager, "logger": logger}
 
-
-def create_openai_response(content="Test response from OpenAI", finish_reason="stop"):
-    """Create a mock OpenAI API response."""
-    from unittest.mock import Mock
-
-    mock_response = Mock()
-    mock_response.choices = [Mock()]
-    mock_response.choices[0].message.content = content
-    mock_response.choices[0].finish_reason = finish_reason
-    mock_response.id = "chatcmpl-test123"
-    mock_response.usage = Mock()
-    mock_response.usage.prompt_tokens = 25
-    mock_response.usage.completion_tokens = 15
-    mock_response.usage.total_tokens = 40
-
-    return mock_response
-
-
-def create_perplexity_response(
-    content="Test response from Perplexity", citations=None, search_results=None
-):
-    """Create a mock Perplexity API response."""
-    from unittest.mock import Mock
-
-    mock_response = Mock()
-    mock_response.choices = [Mock()]
-    mock_response.choices[0].message.content = content
-    mock_response.choices[0].finish_reason = "stop"
-    mock_response.id = "pplx-test123"
-    mock_response.usage = Mock()
-    mock_response.usage.prompt_tokens = 30
-    mock_response.usage.completion_tokens = 20
-    mock_response.usage.total_tokens = 50
-
-    if citations:
-        mock_response.citations = citations
-    if search_results is None:
-        search_results = _search_results_for(citations or [])
-    mock_response.search_results = search_results
-
-    return mock_response
-
-
-# Common test data constants
-TEST_USER_IDS = [12345, 67890, 99999, 11111, 22222]
-TEST_MESSAGES = [
-    "Hello, how are you?",
-    "What's the weather like?",
-    "Tell me about artificial intelligence",
-    "Write a poem about cats",
-    "What's happening in the news today?",
-]
-TEST_RESPONSES = {
-    "openai": "This is a test response from OpenAI",
-    "perplexity": "This is a test response from Perplexity [1]",
-    "hybrid": "This is a hybrid response combining both sources",
-}
 
 PROVIDER_BODY_MARKER = "BODY-MARKER-XYZ"
 

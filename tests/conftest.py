@@ -144,19 +144,11 @@ def perplexity_response():
     """Return a factory for Perplexity responses carrying both citation fields."""
 
     def _build(content="Test response from Perplexity", citations=None, search_results=None):
+        from tests.helpers import _search_results_for
+
         citations = list(citations or [])
         if search_results is None:
-            search_results = [
-                {
-                    "title": f"Source {index}",
-                    "url": url,
-                    "date": "2026-10-27",
-                    "last_updated": "2026-10-28",
-                    "snippet": f"Snippet for source {index}",
-                    "source": "web",
-                }
-                for index, url in enumerate(citations, 1)
-            ]
+            search_results = _search_results_for(citations)
 
         response = MagicMock()
         response.choices = [MagicMock()]
