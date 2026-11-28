@@ -335,7 +335,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The `latest` tag now moves only for `main` or a version tag, and concurrency cancels
   superseded pull-request builds but not a publish run between the GHCR and Docker Hub
   pushes. The gate queries the repository from the workflow context and, once a CI run
-  exists, waits for it to finish instead of failing after ten minutes.
+  exists, waits for it to finish instead of failing after ten minutes. A tag on a commit
+  that never ran CI still fails closed at that deadline; the failure message and Docker
+  docs now state the prerequisite: push the commit to `main` or `develop`, or open a pull
+  request for it, before tagging.
 
 ### Fixed 🔧
 

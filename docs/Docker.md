@@ -4,6 +4,15 @@ The image requires a config file: its entrypoint runs `python -m src.main --conf
 Environment variables override values inside that file, but they do not replace it. The image
 cannot be configured through environment variables alone.
 
+## Published images and tags
+
+The Docker workflow publishes an image on a push to `main` and on a `v*` tag. Publishing
+waits for a successful `CI` run for the exact commit. CI runs for pushes to `main` and
+`develop` and for pull requests, not for tags, so tag a commit that already has a CI run
+(for example a commit merged to `main`). A tag on a commit that never ran CI fails closed
+after the ten-minute no-run deadline instead of publishing an untested image. A manual
+`workflow_dispatch` run uses the same gate.
+
 ## Docker Compose (recommended)
 
 Create the config file before starting the service. Compose mounts `./config.ini`

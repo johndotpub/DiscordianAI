@@ -195,6 +195,7 @@ def test_docker_publish_waits_for_a_successful_ci_run():
     assert "sleep 30" in commands
     assert "conclusion" in commands
     assert "within 10 minutes" in commands
+    assert "push the commit to main or develop" in commands
 
 
 def test_docker_wait_for_ci_distinguishes_no_run_from_a_long_run():

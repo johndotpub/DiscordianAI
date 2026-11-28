@@ -74,7 +74,7 @@ jobs:
           fi
           if [[ -z "$run" ]]; then
             if (( SECONDS >= no_run_deadline )); then
-              echo "::error::No CI run for $GITHUB_SHA within 10 minutes"
+              echo "::error::No CI run for $GITHUB_SHA within 10 minutes; push the commit to main or develop (or open a pull request) so CI runs before tagging"
               exit 1
             fi
           elif [[ "$status" != "completed" ]]; then
