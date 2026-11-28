@@ -20,7 +20,7 @@ from src.openai_processing import process_openai_message
 from src.perplexity_processing import process_perplexity_message
 from src.providers.openai_chat import ChatCompletionsProvider
 from src.providers.perplexity import AgentResponsesProvider
-from src.providers.registry import PROVIDERS, get
+from src.providers.registry import PROVIDERS, build_configured_clients, get
 from tests.helpers import sdk_connection_error, sdk_status_error
 
 URL_ONE = "https://search.example/one"
@@ -558,6 +558,25 @@ def test_registry_is_the_single_source_for_provider_wiring():
     )
     pool.create_openai_client.assert_called_once_with("key", "https://example/v1", None)
     pool.create_perplexity_client.assert_called_once_with("key", "https://example/v1", None)
+
+
+def test_disabled_provider_log_names_the_label_not_the_config_key(caplog):
+    """The skipped-provider line must not echo a config-key name."""
+    logger = logging.getLogger("provider-registry")
+
+    with caplog.at_level(logging.INFO, logger=logger.name):
+        clients = build_configured_clients(MagicMock(), {}, logger)
+
+    assert clients == {}
+    messages = [record.getMessage() for record in caplog.records]
+    assert any("OpenAI" in message and "GPT models disabled" in message for message in messages)
+    assert any(
+        "Perplexity" in message and "web search disabled" in message for message in messages
+    )
+    assert all(
+        "OPENAI_API_KEY" not in message and "PERPLEXITY_API_KEY" not in message
+        for message in messages
+    )
 
 
 def test_build_adapter_honours_the_configured_web_tools_flag():

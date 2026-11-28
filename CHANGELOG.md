@@ -254,6 +254,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed 🔁
 
+- **The skipped-provider log names the provider, not the config key.** A missing key
+  logs "No API key configured for OpenAI; GPT models disabled" instead of echoing
+  `OPENAI_API_KEY`, so the line keeps its operator meaning without looking like a
+  credential leak to scanners.
 - **The two discord.py voice warnings are gone.** `discord.py[voice]` is now the runtime
   dependency, so `pip install -r requirements.txt` also installs PyNaCl and davey and the
   "PyNaCl is not installed" and "davey is not installed" warnings no longer appear at

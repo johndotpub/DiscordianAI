@@ -159,7 +159,7 @@ def build_configured_clients(pool: Any, config: Mapping[str, Any], logger: Any) 
     clients: dict[str, Any] = {}
     for name, spec in PROVIDERS.items():
         if not config.get(spec.api_key_key):
-            logger.info("No %s API key provided; %s", spec.api_key_key, spec.disabled_hint)
+            logger.info("No API key configured for %s; %s", spec.label, spec.disabled_hint)
             continue
         try:
             clients[name] = spec.client_factory(
