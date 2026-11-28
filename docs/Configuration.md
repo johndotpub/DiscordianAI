@@ -23,7 +23,7 @@ Bot-authored messages are accepted like human messages, but replies never includ
 Configure the OpenAI-compatible chat provider (Ollama Cloud by default) and the Perplexity Agent API for intelligent hybrid operation.
 
 #### OpenAI-Compatible Settings
-- **`OPENAI_API_KEY`**: Key for the configured OpenAI-compatible provider *(leave empty to disable)*. Any non-empty key is accepted; OpenAI keys usually start with `sk-`, but the shape is not checked and the provider rejects a wrong key at request time.
+- **`OPENAI_API_KEY`**: Key for the configured OpenAI-compatible provider *(leave empty to disable)*. See [Security.md](Security.md) for the key check.
 - **`OPENAI_API_URL`**: Chat provider base URL. Accepted: `https://api.openai.com/v1/`, `https://ollama.com/v1/`, and `http(s)://localhost:11434/v1/` or `http(s)://127.0.0.1:11434/v1/` *(default: "https://ollama.com/v1/")*
 - **`GPT_MODEL`**: Model identifier sent as configured. Any non-empty identifier is accepted; the provider decides which names are valid *(default: "deepseek-v4.1-flash:1017")*
 - **`REASONING_EFFORT`**: Reasoning effort sent with chat requests only when non-empty. It is a reasoning-model parameter; valid values are model-defined, `low`, `high`, and `max` are supported by the shipped model, and `none` disables thinking. Leave it blank to omit the parameter entirely. Reasoning tokens count toward the output cap *(default: "high")*

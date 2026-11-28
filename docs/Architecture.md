@@ -322,7 +322,8 @@ defensive limits, is in
 
 ### API Key Handling
 - Keys loaded from config files or environment variables
-- Blank keys disable their provider; any non-empty OpenAI-compatible key is accepted and the provider rejects a wrong key at request time, Perplexity uses `pplx-*`
+- Blank keys disable their provider; Perplexity uses `pplx-*`. See
+  [Security.md](Security.md) for the key check
 - Never logged or exposed in error messages
 
 ### Input Validation
