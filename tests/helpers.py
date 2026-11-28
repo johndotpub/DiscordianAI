@@ -106,7 +106,7 @@ class FakeThread(FakeChannel):
 
 
 class FakeMessage:
-    """Discord message double that records replies."""
+    """Discord message double with a reply reference."""
 
     def __init__(  # noqa: PLR0913 - mirrors the Discord message fields
         self,
