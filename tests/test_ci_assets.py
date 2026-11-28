@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+import re
 from shutil import which
 import subprocess
 
@@ -12,6 +13,8 @@ CI_PATH = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 DOCKER_PATH = REPO_ROOT / ".github" / "workflows" / "docker.yml"
 CODEQL_PATH = REPO_ROOT / ".github" / "codeql" / "codeql-config.yml"
 PREFLIGHT_PATH = REPO_ROOT / "scripts" / "preflight.sh"
+AUDIT_PATH = REPO_ROOT / "scripts" / "pip_audit.sh"
+TOX_PATH = REPO_ROOT / "tox.ini"
 
 CLEAR_TEXT_QUERY = "py/clear-text-logging-sensitive-data"
 
@@ -298,6 +301,25 @@ def test_codeql_clear_text_logging_filter_is_scoped_or_removed():
         assert (
             scoped_paths
         ), f"{CLEAR_TEXT_QUERY} is excluded repository-wide instead of at a call site"
+
+
+def test_pip_audit_ignores_only_the_documented_pynacl_advisories():
+    """The audit ignore list is exactly the two unreachable PyNaCl advisories."""
+    script = AUDIT_PATH.read_text(encoding="utf-8")
+    ignored = set(re.findall(r"--ignore-vuln\s+([A-Z0-9-]+)", script))
+
+    assert ignored == {"PYSEC-2026-1448", "PYSEC-2026-3002"}
+    assert "discord.py[voice]" in script
+    assert "1.6.2" in script
+    assert "SecretBox" in script
+    assert "Aead" in script
+
+
+def test_ci_and_tox_run_the_same_audit_script():
+    """Both audit entry points use the single documented ignore list."""
+    workflow = _load_yaml(CI_PATH)
+    assert "scripts/pip_audit.sh" in _job_commands(workflow["jobs"]["security"])
+    assert "scripts/pip_audit.sh" in TOX_PATH.read_text(encoding="utf-8")
 
 
 def test_coverage_upload_failure_is_visible():

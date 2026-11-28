@@ -178,7 +178,7 @@ jobs:
       run: |
         pip install -r requirements.txt
         pip install pip-audit
-        pip-audit --desc --progress-spinner=off
+        bash scripts/pip_audit.sh --desc --progress-spinner=off
 
   # Sphinx documentation build (warnings as errors)
   docs:

@@ -579,6 +579,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Operations ⚙️
 
+- **Dependency audit ignores two unreachable PyNaCl advisories.** `discord.py[voice]`
+  caps PyNaCl below 1.6, so the fixed 1.6.2 cannot be installed. `pip-audit` now ignores
+  exactly PYSEC-2026-1448 and PYSEC-2026-3002, which describe libsodium's ed25519 point
+  validation; discord.py's voice client uses only `nacl.secret.SecretBox`,
+  `nacl.secret.Aead`, and `nacl.utils`. The CI security job and `tox -e audit` share one
+  script, and a test fails if the ignore list changes. Remove both ignores when discord.py
+  allows PyNaCl 1.6 or newer.
 - **Markdown-only changes run CI.** The workflow no longer ignores `**.md`, so a
   documentation-only commit still runs the documentation-truth and changelog guards
   instead of landing red on a later pull request.
