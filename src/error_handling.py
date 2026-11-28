@@ -29,6 +29,7 @@ import httpx
 import openai
 
 from .config import ERROR_MESSAGES
+from .message_splitter import _deliver
 from .providers.registry import PROVIDERS
 
 try:
@@ -416,31 +417,19 @@ DISCORD_CONNECTION_USER_MESSAGE = (
 QUOTA_EXHAUSTED_USER_MESSAGE = "💳 API quota exhausted. The provider returned insufficient quota."
 _QUOTA_EXHAUSTED_MARKERS = ("insufficient_quota", "exceeded your current quota")
 
-_HTTPX_TIMEOUT_ERRORS: tuple[type[Exception], ...] = (httpx.TimeoutException,)
-_HTTPX_TRANSPORT_ERRORS: tuple[type[Exception], ...] = (httpx.TransportError,)
-_HTTPX_CONNECT_ERRORS: tuple[type[Exception], ...] = (
-    httpx.ConnectError,
-    httpx.ConnectTimeout,
-)
-_HTTPX_AFTER_REQUEST_ERRORS: tuple[type[Exception], ...] = (
-    httpx.ReadError,
-    httpx.ReadTimeout,
-    httpx.RemoteProtocolError,
-    httpx.ProtocolError,
-    httpx.WriteError,
-)
 
-if httpx2 is not None:
-    _HTTPX_TIMEOUT_ERRORS += (httpx2.TimeoutException,)
-    _HTTPX_TRANSPORT_ERRORS += (httpx2.TransportError,)
-    _HTTPX_CONNECT_ERRORS += (httpx2.ConnectError, httpx2.ConnectTimeout)
-    _HTTPX_AFTER_REQUEST_ERRORS += (
-        httpx2.ReadError,
-        httpx2.ReadTimeout,
-        httpx2.RemoteProtocolError,
-        httpx2.ProtocolError,
-        httpx2.WriteError,
-    )
+def _httpx_errors(*names: str) -> tuple[type[Exception], ...]:
+    """Collect the named exception classes from httpx and its compatible sibling."""
+    modules = (httpx,) if httpx2 is None else (httpx, httpx2)
+    return tuple(getattr(module, name) for module in modules for name in names)
+
+
+_HTTPX_TIMEOUT_ERRORS = _httpx_errors("TimeoutException")
+_HTTPX_TRANSPORT_ERRORS = _httpx_errors("TransportError")
+_HTTPX_CONNECT_ERRORS = _httpx_errors("ConnectError", "ConnectTimeout")
+_HTTPX_AFTER_REQUEST_ERRORS = _httpx_errors(
+    "ReadError", "ReadTimeout", "ProtocolError", "WriteError"
+)
 
 
 def _structured_status_code(exception: Exception) -> int | None:
@@ -464,20 +453,16 @@ def _status_code_from_exception(exception: Exception) -> int | None:
     return int(match.group(1)) if match else None
 
 
-def _exception_chain(exception: Exception) -> list[BaseException]:
-    """Return the explicit ``raise ... from`` cause chain, nearest first."""
-    chain: list[BaseException] = []
+def _chain_matches(exception: Exception, types: tuple[type[Exception], ...]) -> bool:
+    """Return True when the exception or an explicit cause matches ``types``."""
     seen: set[int] = set()
     current: BaseException | None = exception
     while current is not None and id(current) not in seen:
-        chain.append(current)
+        if isinstance(current, types):
+            return True
         seen.add(id(current))
         current = current.__cause__
-    return chain
-
-
-def _chain_matches(exception: Exception, types: tuple[type[Exception], ...]) -> bool:
-    return any(isinstance(item, types) for item in _exception_chain(exception))
+    return False
 
 
 def _iter_error_body_strings(value: Any) -> Iterator[str]:
@@ -513,25 +498,21 @@ def _model_configuration_error(exception: Exception) -> bool:
     as ``body`` and coerces the recorded numeric ``code`` to the string
     ``"400"``, so the markers are read from either wrapping.
     """
-    candidates: list[str] = []
     body = getattr(exception, "body", None)
-    structured: Mapping | None = None
-    if isinstance(body, Mapping):
-        inner = body.get("error", body)
-        if isinstance(inner, Mapping):
-            structured = inner
-            for key in ("type", "code"):
-                value = inner.get(key)
-                if isinstance(value, str):
-                    candidates.append(value)
-        for key in ("type", "code"):
-            value = body.get(key)
-            if isinstance(value, str):
-                candidates.append(value)
-    for attribute in ("type", "code"):
-        value = getattr(exception, attribute, None)
-        if isinstance(value, str):
-            candidates.append(value)
+    inner = body.get("error", body) if isinstance(body, Mapping) else None
+    structured: Mapping | None = inner if isinstance(inner, Mapping) else None
+    candidates = [
+        value
+        for mapping in (inner, body)
+        if isinstance(mapping, Mapping)
+        for key in ("type", "code")
+        if isinstance(value := mapping.get(key), str)
+    ]
+    candidates.extend(
+        value
+        for attribute in ("type", "code")
+        if isinstance(value := getattr(exception, attribute, None), str)
+    )
     if any(
         candidate.strip().lower() in _MODEL_CONFIGURATION_ERROR_MARKERS for candidate in candidates
     ):
@@ -1067,8 +1048,6 @@ async def safe_discord_send(
         if mention_users is None:
             await channel.send(content)
             return
-
-        from .message_splitter import _deliver  # noqa: PLC0415 - avoids an import cycle
 
         await _deliver(channel, content, mention_users=mention_users)
 
