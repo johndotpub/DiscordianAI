@@ -240,9 +240,12 @@ one registry.
 - `providers/perplexity.py` owns the Agent API request shape, the Responses call, and
   citation extraction from search and fetched-page output.
 - `providers/registry.py` is the single source for provider names, client
-  construction, health-check metadata, and breaker membership. The bot builds its
-  clients through it, and health checks call the adapter `probe()` selected by the
-  registry row. The health server and the breaker table derive their entries from it.
+  construction, health-check metadata, and each provider's adapter class. The bot
+  builds its clients through it, and a startup health check calls the registry row's
+  adapter directly with `probe()`. The health server takes its provider names from
+  `provider_names()`. Breakers are not registry entries: `get_circuit_breaker()` in
+  `error_handling.py` creates one per provider on first use, and the adapter modules,
+  orchestrator, and startup wiring all call it.
 
 `process_openai_message()` and `process_perplexity_message()` remain the public
 entry points. They keep caching, retry lifecycle, and Discord formatting in the
@@ -345,7 +348,9 @@ defensive limits, is in
 - Startup reachability probes for each configured provider, through the
   adapter's bounded `probe()`
 - One log line per provider: service, status, latency, and error type; no
-  response body, request body, or key is logged
+  response body, request body, or key is logged. An unexpected checker failure
+  reports the exception class and, when available, its HTTP status and classified
+  error type, never the raw exception text
 - `/health` includes connection-pool metrics when a pool manager is configured
 
 ### Health State

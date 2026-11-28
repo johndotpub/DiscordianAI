@@ -122,7 +122,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and response bodies, and keys are not logged. A failed probe reports the exception
   class, its HTTP status when one is available, and the classified type instead of the
   exception message, so a provider URL query or response body cannot reach health output
-  or logs.
+  or logs. An unexpected checker failure is reported the same way: by exception type and
+  status only, never by the raw exception text.
 - **Ollama Cloud is the default OpenAI-compatible chat provider.** `OPENAI_API_URL` defaults to
   `https://ollama.com/v1/` and `GPT_MODEL` defaults to `deepseek-v4.1-flash:1017`. OpenAI remains
   supported by changing `OPENAI_API_URL`, `GPT_MODEL`, and `OPENAI_API_KEY`; the Perplexity path is
@@ -291,9 +292,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Provider calls share one narrow adapter protocol and registry.** The Chat Completions
   payload, tool loop, and response parsing live in a chat adapter; the Agent API payload,
   Responses call, and citation extraction live in a Perplexity adapter. A registry supplies
-  the provider names used by health checks, the health server, and the breaker table, so those
-  lists no longer drift independently. The public `process_openai_message()` and
-  `process_perplexity_message()` signatures are unchanged.
+  the provider names used by health checks and the health server, and the adapter class each
+  health check probes, so those lists no longer drift independently. Breakers are created on
+  first use by `get_circuit_breaker()` instead of being pre-built from the registry. The
+  public `process_openai_message()` and `process_perplexity_message()` signatures are
+  unchanged.
 - **Configuration examples and docs use the new defaults.** `config.ini.example`, `.env.example`,
   the README, setup, configuration, security, architecture, connection-pooling, validation, and
   provider-contract docs describe the OpenAI-compatible provider with Ollama Cloud as the default.
