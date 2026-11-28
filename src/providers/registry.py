@@ -1,13 +1,12 @@
 """Single source for provider identity, client construction, and health wiring.
 
-Adapter modules are imported lazily when an adapter is built, so loading the
-registry stays cheap and cannot create an import cycle through the adapters.
 Health checks, the breaker table, and the health server derive their provider
 names from :data:`PROVIDERS`, so adding a provider does not require editing
-three parallel literals.
+three parallel literals. The adapter class sits on the same registry row, so a
+caller never repeats a provider-name branch to build one.
 """
 
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any
@@ -21,12 +20,13 @@ from src.config import (
 )
 from src.models import OpenAIConfig, PerplexityConfig
 
+from .openai_chat import ChatCompletionsProvider
+from .perplexity import AgentResponsesProvider
+
 OPENAI_RESPONSE_DEGRADED_THRESHOLD_MS = 5000
 OPENAI_RESPONSE_UNHEALTHY_THRESHOLD_MS = 10000
 PERPLEXITY_RESPONSE_DEGRADED_THRESHOLD_MS = 8000
 PERPLEXITY_RESPONSE_UNHEALTHY_THRESHOLD_MS = 15000
-
-ClientFactory = Callable[..., Any]
 
 _DEPS_KEYS = {"openai": "client"}
 
@@ -43,10 +43,8 @@ class ProviderSpec:
         model_key: Config key holding this provider's model identifier.
         disabled_hint: Log suffix explaining what stops working without a key.
         config_type: Frozen configuration dataclass for this provider.
-        client_factory: Callable taking a connection-pool manager plus the
-            credentials and base URL, returning an SDK-compatible client.
-        health: Whether the provider participates in health checks.
-        breaker: Whether the provider gets a shared circuit breaker.
+        adapter: Adapter class built around a provider client.
+        pool_method: Connection-pool method that creates this provider's client.
         health_metadata: Fields used to construct the provider's health spec.
     """
 
@@ -57,47 +55,9 @@ class ProviderSpec:
     model_key: str
     disabled_hint: str
     config_type: type[Any]
-    client_factory: ClientFactory
-    health: bool = True
-    breaker: bool = True
+    adapter: type[Any]
+    pool_method: str
     health_metadata: Mapping[str, Any] = field(default_factory=dict)
-
-    def build_adapter(self, client: Any, *, web_tools: bool = True) -> Any:
-        """Build this provider's adapter around ``client`` with default config.
-
-        ``web_tools`` mirrors the configured ``WEB_TOOLS`` value so a caller
-        such as the health probe does not silently use the default policy.
-        """
-        if self.name == "openai":
-            from .openai_chat import ChatCompletionsProvider  # noqa: PLC0415 - lazy import
-
-            return ChatCompletionsProvider(client, self.config_type(web_tools=web_tools))
-        if self.name == "perplexity":
-            from .perplexity import AgentResponsesProvider  # noqa: PLC0415 - lazy import
-
-            return AgentResponsesProvider(client, self.config_type())
-        msg = f"No adapter is registered for provider {self.name!r}"
-        raise KeyError(msg)
-
-
-def _openai_client_factory(
-    pool: Any,
-    api_key: str,
-    base_url: str,
-    http_client: Any = None,
-) -> Any:
-    """Build the OpenAI-compatible client through the connection-pool manager."""
-    return pool.create_openai_client(api_key, base_url, http_client)
-
-
-def _perplexity_client_factory(
-    pool: Any,
-    api_key: str,
-    base_url: str,
-    http_client: Any = None,
-) -> Any:
-    """Build the Perplexity client through the connection-pool manager."""
-    return pool.create_perplexity_client(api_key, base_url, http_client)
 
 
 PROVIDERS: Mapping[str, ProviderSpec] = MappingProxyType(
@@ -110,7 +70,8 @@ PROVIDERS: Mapping[str, ProviderSpec] = MappingProxyType(
             model_key="GPT_MODEL",
             disabled_hint="GPT models disabled",
             config_type=OpenAIConfig,
-            client_factory=_openai_client_factory,
+            adapter=ChatCompletionsProvider,
+            pool_method="create_openai_client",
             health_metadata={
                 "default_model": DEFAULT_OPENAI_MODEL,
                 "allowed_models": tuple(OPENAI_VALID_MODELS),
@@ -128,7 +89,8 @@ PROVIDERS: Mapping[str, ProviderSpec] = MappingProxyType(
             model_key="PERPLEXITY_MODEL",
             disabled_hint="web search disabled",
             config_type=PerplexityConfig,
-            client_factory=_perplexity_client_factory,
+            adapter=AgentResponsesProvider,
+            pool_method="create_perplexity_client",
             health_metadata={
                 "default_model": DEFAULT_PERPLEXITY_MODEL,
                 "allowed_models": tuple(PERPLEXITY_MODELS),
@@ -162,8 +124,7 @@ def build_configured_clients(pool: Any, config: Mapping[str, Any], logger: Any) 
             logger.info("No API key configured for %s; %s", spec.label, spec.disabled_hint)
             continue
         try:
-            clients[name] = spec.client_factory(
-                pool,
+            clients[name] = getattr(pool, spec.pool_method)(
                 config[spec.api_key_key],
                 config[spec.base_url_key],
             )
@@ -182,19 +143,6 @@ def build_configured_clients(pool: Any, config: Mapping[str, Any], logger: Any) 
 def provider_names() -> tuple[str, ...]:
     """Return every registered provider name in registry order."""
     return tuple(PROVIDERS)
-
-
-def get(name: str) -> ProviderSpec:
-    """Return one provider spec.
-
-    Raises:
-        KeyError: If ``name`` is not registered.
-    """
-    try:
-        return PROVIDERS[name]
-    except KeyError:
-        msg = f"Unknown provider: {name}"
-        raise KeyError(msg) from None
 
 
 def client_deps_key(name: str) -> str:

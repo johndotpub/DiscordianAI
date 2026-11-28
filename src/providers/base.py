@@ -31,17 +31,23 @@ def model_ids_from_response(response: Any) -> list[str]:
 
 async def probe_models(client: Any, timeout_s: float) -> "ProbeResult":
     """List models with one bounded timeout and return a reachability result."""
-    from src.error_handling import provider_error_summary  # noqa: PLC0415 - avoids a cycle
+    from src.error_handling import (  # noqa: PLC0415 - avoids a cycle
+        classify_error,
+        provider_error_summary,
+    )
 
     started_at = time.monotonic()
     try:
         response = await asyncio.wait_for(client.models.list(), timeout=timeout_s)
     except Exception as exc:  # noqa: BLE001 - probes report, never raise
         latency_ms = (time.monotonic() - started_at) * 1000
+        error_details = classify_error(exc)
         return ProbeResult(
             ok=False,
             detail=provider_error_summary(exc),
             latency_ms=round(latency_ms, 1),
+            error_type=error_details.error_type.value,
+            error_severity=error_details.severity.value,
         )
 
     latency_ms = (time.monotonic() - started_at) * 1000
@@ -86,11 +92,15 @@ class ProbeResult:
         ok: Whether the provider answered with a usable model listing.
         detail: Short, non-secret explanation for logs and health output.
         latency_ms: Observed round-trip time in milliseconds.
+        error_type: Classified error type when the probe failed.
+        error_severity: Classified error severity when the probe failed.
     """
 
     ok: bool
     detail: str
     latency_ms: float
+    error_type: str | None = None
+    error_severity: str | None = None
 
 
 class AssistantText(str):

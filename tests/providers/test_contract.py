@@ -20,7 +20,7 @@ from src.openai_processing import process_openai_message
 from src.perplexity_processing import process_perplexity_message
 from src.providers.openai_chat import ChatCompletionsProvider
 from src.providers.perplexity import AgentResponsesProvider
-from src.providers.registry import PROVIDERS, build_configured_clients, get
+from src.providers.registry import PROVIDERS, build_configured_clients
 from tests.helpers import sdk_connection_error, sdk_status_error
 
 URL_ONE = "https://search.example/one"
@@ -537,22 +537,30 @@ async def test_truncated_perplexity_answer_is_not_cached():
 
 def test_registry_is_the_single_source_for_provider_wiring():
     assert tuple(PROVIDERS) == ("openai", "perplexity")
-    assert get("openai").config_type is OpenAIConfig
-    assert get("perplexity").config_type is PerplexityConfig
-    assert all(spec.health and spec.breaker for spec in PROVIDERS.values())
+    assert PROVIDERS["openai"].config_type is OpenAIConfig
+    assert PROVIDERS["perplexity"].config_type is PerplexityConfig
+    assert PROVIDER_HEALTH_SPECS["openai"].adapter is PROVIDERS["openai"].adapter
+    assert PROVIDER_HEALTH_SPECS["perplexity"].adapter is PROVIDERS["perplexity"].adapter
     assert tuple(PROVIDER_HEALTH_SPECS) == (*PROVIDERS, "discord")
     assert tuple(PROVIDERS) == PROVIDER_NAMES
 
     pool = MagicMock()
-    pool.create_openai_client.return_value = "openai-client"
-    pool.create_perplexity_client.return_value = "perplexity-client"
-
-    assert get("openai").client_factory(pool, "key", "https://example/v1") == "openai-client"
-    assert (
-        get("perplexity").client_factory(pool, "key", "https://example/v1") == "perplexity-client"
+    clients = build_configured_clients(
+        pool,
+        {
+            "OPENAI_API_KEY": "key",
+            "OPENAI_API_URL": "https://example/v1",
+            "GPT_MODEL": "test-model",
+            "PERPLEXITY_API_KEY": "key",
+            "PERPLEXITY_API_URL": "https://example/v1",
+            "PERPLEXITY_MODEL": "perplexity/sonar",
+        },
+        MagicMock(),
     )
-    pool.create_openai_client.assert_called_once_with("key", "https://example/v1", None)
-    pool.create_perplexity_client.assert_called_once_with("key", "https://example/v1", None)
+
+    assert set(clients) == {"openai", "perplexity"}
+    pool.create_openai_client.assert_called_once_with("key", "https://example/v1")
+    pool.create_perplexity_client.assert_called_once_with("key", "https://example/v1")
 
 
 def test_disabled_provider_log_names_the_label_not_the_config_key(caplog):
@@ -572,14 +580,3 @@ def test_disabled_provider_log_names_the_label_not_the_config_key(caplog):
         "OPENAI_API_KEY" not in message and "PERPLEXITY_API_KEY" not in message
         for message in messages
     )
-
-
-def test_build_adapter_honours_the_configured_web_tools_flag():
-    """An adapter built for health checks must not silently enable web tools."""
-    client = SimpleNamespace(base_url="https://ollama.com/v1/", api_key="")
-
-    disabled = get("openai").build_adapter(client, web_tools=False)
-    enabled = get("openai").build_adapter(client, web_tools=True)
-
-    assert disabled.supports_web_tools is False
-    assert enabled.supports_web_tools is True

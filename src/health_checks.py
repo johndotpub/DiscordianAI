@@ -5,7 +5,7 @@ and Discord. API providers are checked through their adapter ``probe()``, which
 bounds the model listing call; /health itself reports observed breaker state.
 """
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import partial, partialmethod
@@ -13,10 +13,8 @@ import logging
 import time
 from typing import Any
 
-from .config import _CONFIG_DEFAULTS
 from .connection_pool import versioned_perplexity_client
-from .error_handling import classify_error
-from .providers.base import ProbeResult
+from .error_handling import classify_error, provider_error_summary
 from .providers.registry import PROVIDERS
 
 # Health check thresholds
@@ -52,24 +50,19 @@ class ProviderHealthSpec:
     deprecated_model_limit: int | None = None
     versioned_client: bool = False
     kind: str = "api"
-    probe: Callable[[Any, dict[str, Any]], Awaitable[ProbeResult]] | None = None
+    adapter: Callable[[Any], Any] | None = None
 
 
 def _provider_health_specs() -> dict[str, ProviderHealthSpec]:
     """Build AI provider specs from the registry and append Discord."""
     specs: dict[str, ProviderHealthSpec] = {}
     for name, spec in PROVIDERS.items():
-        if not spec.health:
-            continue
         specs[name] = ProviderHealthSpec(
             service=name,
             display_name=spec.label,
             client_key=name,
             model_key=spec.model_key,
-            probe=lambda client, config, build=spec.build_adapter: build(
-                client,
-                web_tools=bool(config.get("WEB_TOOLS", _CONFIG_DEFAULTS["WEB_TOOLS"])),
-            ).probe(),
+            adapter=spec.adapter,
             **spec.health_metadata,
         )
     specs["discord"] = ProviderHealthSpec(
@@ -89,9 +82,8 @@ PROVIDER_HEALTH_SPECS: dict[str, ProviderHealthSpec] = _provider_health_specs()
 class APIHealthMonitor:
     """Startup health checks for external API dependencies."""
 
-    def __init__(self, check_interval: int = 300):  # 5 minutes default
+    def __init__(self):
         """Initialize the health monitor."""
-        self.check_interval = check_interval
         self.logger = logging.getLogger(__name__)
 
     @staticmethod
@@ -127,7 +119,7 @@ class APIHealthMonitor:
             status="unhealthy",
             response_time_ms=response_time_ms,
             timestamp=datetime.now(UTC),
-            error=str(error),
+            error=provider_error_summary(error),
             details={
                 "error_type": error_details.error_type.value,
                 "error_severity": error_details.severity.value,
@@ -159,24 +151,21 @@ class APIHealthMonitor:
                     details={"available_models": available_models},
                 )
 
-            if spec.probe is None:
-                return HealthCheckResult(
-                    service=spec.service,
-                    status="unhealthy",
-                    response_time_ms=(time.time() - start_time) * 1000,
-                    timestamp=datetime.now(UTC),
-                    error=f"No provider probe is configured for {spec.display_name}",
-                )
-
             model_client = versioned_perplexity_client(client) if spec.versioned_client else client
-            probe = await spec.probe(model_client, config)
+            probe = await spec.adapter(model_client).probe()
             response_time_ms = (time.time() - start_time) * 1000
 
             if not probe.ok:
-                return self._exception_result(
-                    spec.service,
-                    start_time,
-                    RuntimeError(probe.detail),
+                return HealthCheckResult(
+                    service=spec.service,
+                    status="unhealthy",
+                    response_time_ms=response_time_ms,
+                    timestamp=datetime.now(UTC),
+                    error=probe.detail,
+                    details={
+                        "error_type": probe.error_type or "provider_error",
+                        "error_severity": probe.error_severity or "medium",
+                    },
                 )
 
             return HealthCheckResult(

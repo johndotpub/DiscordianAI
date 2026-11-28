@@ -191,7 +191,6 @@ class BotDependencies:
             "OUTPUT_TOKENS": "output_tokens",
             "PERPLEXITY_OUTPUT_TOKENS": "perplexity_output_tokens",
             "INPUT_TOKENS": "input_tokens",
-            "router": "router",
             "CONTEXT_WINDOW": "context_window",
             "_health_task": "health_task",
         }.get(key)

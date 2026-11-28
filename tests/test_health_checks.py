@@ -57,7 +57,7 @@ class TestAPIHealthMonitor:
 
     def setup_method(self):
         """Set up test fixtures."""
-        self.monitor = APIHealthMonitor(check_interval=10)  # Short interval for tests
+        self.monitor = APIHealthMonitor()
 
     @pytest.mark.asyncio
     async def test_openai_health_check_success(self):
