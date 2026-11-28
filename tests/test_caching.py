@@ -58,7 +58,6 @@ class TestCacheEntryExpiry:
 
         assert cache.get("key") is None
         stats = cache.get_stats()
-        assert stats["expired"] == 1
         assert stats["misses"] == 1
 
     def test_default_clock_is_monotonic(self):
@@ -112,7 +111,6 @@ class TestThreadSafeLRUCache:
         # Should only have max_size entries
         stats = self.cache.get_stats()
         assert stats["size"] == 5
-        assert stats["evictions"] == 5
 
         # First entries should have been evicted
         assert self.cache.get("key0") is None

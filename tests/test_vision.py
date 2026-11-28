@@ -19,7 +19,6 @@ from src.routing.contracts import RouteDecision
 from src.smart_orchestrator import (
     _history_user_text,
     _record_conversation_turn,
-    _vision_decision,
     get_smart_response,
 )
 
@@ -229,20 +228,6 @@ def test_image_only_history_label_uses_the_filename_or_placeholder():
     assert _history_user_text(_request("", images=[_payload(filename="a.png")])) == (
         "[image: a.png]"
     )
-
-
-def test_vision_decision_forces_the_local_route():
-    decision = RouteDecision(
-        route="web",
-        reasons=("bearing:time.deixis",),
-        text="What is the price today?",
-    )
-
-    forced = _vision_decision(decision)
-
-    assert forced.route == "local"
-    assert forced.reasons == ("images:local",)
-    assert forced.text == decision.text
 
 
 @pytest.mark.asyncio

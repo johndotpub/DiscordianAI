@@ -9,7 +9,6 @@ from collections.abc import Sequence
 import json
 import logging
 from typing import Any
-from urllib.parse import urlparse
 
 from src.config import (
     DEFAULT_CONTEXT_WINDOW,
@@ -105,12 +104,7 @@ async def _execute_web_tool_call(
 
 def _provider_family(base_url: str) -> str:
     """Return the provider family implied by ``base_url``."""
-    host = (urlparse(base_url).hostname or "").lower()
-    if host == "ollama.com" or host.endswith(".ollama.com"):
-        return "ollama"
-    if host in {"localhost", "127.0.0.1"}:
-        return "ollama"
-    return "openai"
+    return "ollama" if should_offer_web_tools(base_url) else "openai"
 
 
 def _output_cap_key(base_url: str) -> str:
@@ -207,9 +201,7 @@ class ChatCompletionsProvider:
         if not isinstance(self._api_key, str):
             self._api_key = ""
         self.supports_web_tools = bool(
-            self._config.web_tools
-            and _provider_family(self._base_url) == "ollama"
-            and should_offer_web_tools(self._base_url)
+            self._config.web_tools and _provider_family(self._base_url) == "ollama"
         )
 
     @property

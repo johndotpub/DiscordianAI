@@ -227,6 +227,5 @@ def test_bounded_size_eviction_still_holds():
 
     stats = cache.get_stats()
     assert stats["size"] == 2
-    assert stats["evictions"] == 1
     assert cache.get_cached_response("first message", context, salt=salt) is None
     assert cache.get_cached_response("third message", context, salt=salt) is not None

@@ -318,16 +318,6 @@ def _reroute_decision(decision: RouteDecision) -> RouteDecision:
     )
 
 
-def _vision_decision(decision: RouteDecision) -> RouteDecision:
-    """Force an image-bearing request onto the OpenAI-compatible provider."""
-    return replace(
-        decision,
-        route="local",
-        reasons=("images:local",),
-        deterministic_override=True,
-    )
-
-
 def _local_fallback_decision(request: AIRequest) -> RouteDecision:
     """Return a deterministic local decision that needs no lexicon or history."""
     return LocalFallbackRouter().decide_sync(
@@ -701,12 +691,11 @@ async def _process_hybrid_mode(  # noqa: PLR0911, PLR0913 - one branch per fallb
     degraded = False
 
     if getattr(request, "images", ()):
-        decision = _vision_decision(
-            RouteDecision(
-                route="local",
-                reasons=("images:local",),
-                text=getattr(request, "message", "") or "",
-            )
+        decision = RouteDecision(
+            route="local",
+            reasons=("images:local",),
+            text=getattr(request, "message", "") or "",
+            deterministic_override=True,
         )
     else:
         decision = await _build_route_decision(request, orchestrator_config, router)

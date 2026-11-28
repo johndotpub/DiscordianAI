@@ -244,24 +244,6 @@ class _CacheEntry:
     ttl: float
 
 
-class _StatsTLRUCache(TLRUCache):
-    """TLRUCache that counts the entries it evicts and expires."""
-
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
-        super().__init__(*args, **kwargs)
-        self.evicted = 0
-        self.expired = 0
-
-    def popitem(self) -> tuple[str, _CacheEntry]:
-        self.evicted += 1
-        return super().popitem()
-
-    def expire(self, time: float | None = None) -> list[tuple[str, _CacheEntry]]:
-        expired = super().expire(time)
-        self.expired += len(expired)
-        return expired
-
-
 class ThreadSafeLRUCache:
     """Thread-safe LRU cache implementation with TTL support.
 
@@ -284,7 +266,7 @@ class ThreadSafeLRUCache:
         self.max_size = max_size
         self.default_ttl = default_ttl
         self._clock = clock or time.monotonic
-        self._cache: _StatsTLRUCache[str, _CacheEntry] = _StatsTLRUCache(
+        self._cache: TLRUCache[str, _CacheEntry] = TLRUCache(
             max_size,
             ttu=lambda _key, entry, now: now + entry.ttl,
             timer=self._clock,
@@ -293,8 +275,6 @@ class ThreadSafeLRUCache:
         self._stats = {
             "hits": 0,
             "misses": 0,
-            "evictions": 0,
-            "expired": 0,
         }
 
     def get(self, key: str) -> Any | None:
@@ -326,8 +306,6 @@ class ThreadSafeLRUCache:
         """Get cache statistics."""
         with self._lock:
             size = len(self._cache)
-            self._stats["evictions"] = self._cache.evicted
-            self._stats["expired"] = self._cache.expired
             total_requests = self._stats["hits"] + self._stats["misses"]
             hit_rate = (self._stats["hits"] / total_requests * 100) if total_requests > 0 else 0
 
