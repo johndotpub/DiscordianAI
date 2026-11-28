@@ -21,6 +21,7 @@ from src.perplexity_processing import process_perplexity_message
 from src.providers.openai_chat import ChatCompletionsProvider
 from src.providers.perplexity import AgentResponsesProvider
 from src.providers.registry import PROVIDERS, get
+from tests.helpers import sdk_connection_error, sdk_status_error
 
 URL_ONE = "https://search.example/one"
 
@@ -352,27 +353,23 @@ async def test_chat_tool_loop_stops_at_the_round_cap():
     assert executor.await_count == 3
 
 
-def _status_response(status_code):
-    return SimpleNamespace(status_code=status_code, headers={}, request=SimpleNamespace())
-
-
 @pytest.mark.parametrize(
     ("error", "expected"),
     [
         (
-            openai.InternalServerError("server error", response=_status_response(500), body=None),
+            sdk_status_error(openai.InternalServerError, 500, message="server error"),
             ErrorType.API_SERVER_ERROR,
         ),
         (
-            openai.RateLimitError("rate limit", response=_status_response(429), body=None),
+            sdk_status_error(openai.RateLimitError, 429, message="rate limit"),
             ErrorType.API_RATE_LIMIT,
         ),
         (
-            openai.APITimeoutError(request=SimpleNamespace()),
+            sdk_connection_error(timeout=True),
             ErrorType.API_TIMEOUT,
         ),
         (
-            openai.APIConnectionError(message="transport problem", request=SimpleNamespace()),
+            sdk_connection_error("transport problem"),
             ErrorType.NETWORK_ERROR,
         ),
     ],
@@ -403,9 +400,7 @@ async def test_breaker_opens_after_threshold(
     provider_name, client_factory, provider_factory, config
 ):
     breaker = get_circuit_breaker(provider_name)
-    error = openai.InternalServerError(
-        "provider is down", response=_status_response(500), body=None
-    )
+    error = sdk_status_error(openai.InternalServerError, 500, message="provider is down")
     client = client_factory(error)
     provider = provider_factory(client, config)
     request = provider.build_request("System", "Question", [], 100)

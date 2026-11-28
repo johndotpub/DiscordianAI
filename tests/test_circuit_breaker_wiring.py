@@ -29,6 +29,7 @@ from src.models import AIClients, AIConfig, AIRequest, OpenAIConfig, PerplexityC
 from src.openai_processing import process_openai_message
 from src.perplexity_processing import process_perplexity_message
 from src.smart_orchestrator import _process_hybrid_mode, _process_openai_only_mode
+from tests.helpers import sdk_status_error
 
 
 def _request(message: str) -> AIRequest:
@@ -42,20 +43,8 @@ def _request(message: str) -> AIRequest:
     )
 
 
-def _mock_response(status_code: int = 500) -> SimpleNamespace:
-    return SimpleNamespace(
-        status_code=status_code,
-        headers={},
-        request=SimpleNamespace(),
-    )
-
-
 def _server_error() -> openai.InternalServerError:
-    return openai.InternalServerError(
-        "provider is down",
-        response=_mock_response(),
-        body=None,
-    )
+    return sdk_status_error(openai.InternalServerError, 500, message="provider is down")
 
 
 def _failing_client() -> MagicMock:

@@ -13,14 +13,7 @@ from src.caching import request_deduplicator, response_cache
 from src.error_handling import ErrorType, classify_error, error_tracker
 from src.models import AIRequest, OpenAIConfig
 from src.openai_processing import process_openai_message
-
-
-def _mock_response(status_code: int, headers: dict[str, str] | None = None) -> SimpleNamespace:
-    return SimpleNamespace(
-        status_code=status_code,
-        headers=headers or {},
-        request=SimpleNamespace(),
-    )
+from tests.helpers import sdk_connection_error, sdk_status_error
 
 
 def _make_request(logger: logging.Logger) -> AIRequest:
@@ -89,10 +82,10 @@ async def test_successful_openai_call_does_not_warn_about_missing_result(caplog)
 async def test_failed_openai_call_logs_failure_and_tracks_server_error(caplog):
     caplog.set_level(logging.WARNING)
     request = _make_request(logging.getLogger("test_openai_server_error"))
-    server_error = openai.InternalServerError(
-        "The server had an error",
-        response=_mock_response(500),
-        body=None,
+    server_error = sdk_status_error(
+        openai.InternalServerError,
+        500,
+        message="The server had an error",
     )
 
     with patch("src.error_handling.asyncio.sleep", new=AsyncMock()):
@@ -112,21 +105,18 @@ async def test_failed_openai_call_logs_failure_and_tracks_server_error(caplog):
 
 
 def test_classify_real_openai_exceptions_by_type():
-    internal_error = openai.InternalServerError(
-        "The server had an error",
-        response=_mock_response(500),
-        body=None,
+    internal_error = sdk_status_error(
+        openai.InternalServerError,
+        500,
+        message="The server had an error",
     )
-    rate_limit = openai.RateLimitError(
-        "Too many requests",
-        response=_mock_response(429),
-        body=None,
+    rate_limit = sdk_status_error(
+        openai.RateLimitError,
+        429,
+        message="Too many requests",
     )
-    timeout = openai.APITimeoutError(request=SimpleNamespace())
-    connection = openai.APIConnectionError(
-        message="A transport problem occurred",
-        request=SimpleNamespace(),
-    )
+    timeout = sdk_connection_error(timeout=True)
+    connection = sdk_connection_error("A transport problem occurred")
 
     assert classify_error(internal_error).error_type == ErrorType.API_SERVER_ERROR
     assert classify_error(rate_limit).error_type == ErrorType.API_RATE_LIMIT
@@ -135,10 +125,11 @@ def test_classify_real_openai_exceptions_by_type():
 
 
 def test_rate_limit_uses_retry_after_response_header():
-    rate_limit = openai.RateLimitError(
-        "Too many requests",
-        response=_mock_response(429, {"Retry-After": "30"}),
-        body=None,
+    rate_limit = sdk_status_error(
+        openai.RateLimitError,
+        429,
+        message="Too many requests",
+        headers={"Retry-After": "30"},
     )
 
     assert classify_error(rate_limit).retry_after == 30
@@ -147,10 +138,10 @@ def test_rate_limit_uses_retry_after_response_header():
 @pytest.mark.asyncio
 async def test_process_openai_message_returns_none_on_provider_failure():
     request = _make_request(logging.getLogger("test_openai_fallback"))
-    server_error = openai.InternalServerError(
-        "The server had an error",
-        response=_mock_response(500),
-        body=None,
+    server_error = sdk_status_error(
+        openai.InternalServerError,
+        500,
+        message="The server had an error",
     )
 
     with patch("src.error_handling.asyncio.sleep", new=AsyncMock()):

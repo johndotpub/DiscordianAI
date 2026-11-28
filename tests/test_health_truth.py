@@ -7,7 +7,6 @@ import socket
 import subprocess
 import sys
 import time
-from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -16,7 +15,7 @@ from src.bot_manager import DiscordBotManager
 from src.connection_pool import ConnectionPoolManager
 from src.error_handling import get_circuit_breaker
 from src.health_server import create_health_app
-from tests.helpers import health_deps, request_health
+from tests.helpers import health_deps, request_health, sdk_status_error
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -318,11 +317,7 @@ def test_client_errors_keep_provider_health_healthy():
 
     async def exercise_breaker():
         breaker = get_circuit_breaker("openai")
-        error = openai.BadRequestError(
-            "invalid request",
-            response=SimpleNamespace(status_code=400, headers={}, request=SimpleNamespace()),
-            body=None,
-        )
+        error = sdk_status_error(openai.BadRequestError, 400, message="invalid request")
 
         async def rejected():
             raise error

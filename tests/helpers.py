@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import aiohttp.test_utils
 import discord
+import httpx
 import openai
 
 
@@ -550,13 +551,54 @@ TEST_RESPONSES = {
 
 PROVIDER_BODY_MARKER = "BODY-MARKER-XYZ"
 
+_SDK_ERROR_URL = "https://provider.test/v1/chat/completions"
 
-def provider_status_error(body_marker: str = PROVIDER_BODY_MARKER):
-    """Build an SDK status error whose message carries a fake response body."""
-    response = SimpleNamespace(status_code=500, headers={}, request=SimpleNamespace())
-    return openai.InternalServerError(
-        body_marker,
-        response=response,
+
+def sdk_request() -> httpx.Request:
+    """Build a real HTTP request for constructing SDK errors."""
+    return httpx.Request("POST", _SDK_ERROR_URL)
+
+
+def sdk_status_error(
+    error_type: type[openai.APIStatusError],
+    status_code: int,
+    *,
+    message: str = "request failed",
+    body: object | None = None,
+    headers: dict[str, str] | None = None,
+) -> openai.APIStatusError:
+    """Build an SDK status error around a real HTTP response and request.
+
+    The newest openai SDK inspects ``response.request.headers`` while
+    constructing a status error, so a plain namespace cannot stand in for the
+    response shape the SDK actually receives.
+    """
+    response = httpx.Response(
+        status_code,
+        request=sdk_request(),
+        headers=headers or {},
+    )
+    return error_type(message, response=response, body=body)
+
+
+def sdk_connection_error(
+    message: str = "Connection error.",
+    *,
+    timeout: bool = False,
+) -> openai.APIConnectionError:
+    """Build an SDK connection or timeout error with a real HTTP request."""
+    request = sdk_request()
+    if timeout:
+        return openai.APITimeoutError(request=request)
+    return openai.APIConnectionError(message=message, request=request)
+
+
+def provider_status_error(body_marker: str = PROVIDER_BODY_MARKER) -> openai.InternalServerError:
+    """Build an SDK status error whose message and body carry a fake body."""
+    return sdk_status_error(
+        openai.InternalServerError,
+        500,
+        message=body_marker,
         body={"error": {"message": body_marker}},
     )
 

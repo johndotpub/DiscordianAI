@@ -14,6 +14,7 @@ from src.smart_orchestrator import (
     _process_hybrid_mode,
     get_smart_response,
 )
+from tests.helpers import sdk_status_error
 
 
 def _request(message, manager):
@@ -338,11 +339,7 @@ async def test_openai_only_mode_reports_the_classified_outage_not_a_rephrase_hin
     from src.error_handling import classify_error
     from src.models import OpenAIConfig
 
-    error = openai.InternalServerError(
-        "provider down",
-        response=MagicMock(status_code=500, headers={}),
-        body=None,
-    )
+    error = sdk_status_error(openai.InternalServerError, 500, message="provider down")
     manager = MagicMock()
     request = _request("Tell me something interesting", manager)
     clients = AIClients(
@@ -376,11 +373,7 @@ async def test_single_provider_outage_logs_no_traceback(caplog):
     from src.models import OpenAIConfig
 
     caplog.set_level(logging.DEBUG)
-    error = openai.InternalServerError(
-        "provider down",
-        response=MagicMock(status_code=500, headers={}),
-        body=None,
-    )
+    error = sdk_status_error(openai.InternalServerError, 500, message="provider down")
     request = _request("Tell me something interesting", MagicMock())
     clients = AIClients(
         openai=_failing_chat_client(error),
@@ -413,11 +406,7 @@ async def test_perplexity_only_mode_reports_the_classified_outage_not_a_rephrase
     from src.error_handling import classify_error
     from src.models import PerplexityConfig
 
-    error = openai.InternalServerError(
-        "provider down",
-        response=MagicMock(status_code=500, headers={}),
-        body=None,
-    )
+    error = sdk_status_error(openai.InternalServerError, 500, message="provider down")
     manager = MagicMock()
     request = _request("Tell me something interesting", manager)
     clients = AIClients(

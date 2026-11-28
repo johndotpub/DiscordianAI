@@ -13,6 +13,7 @@ from src.error_handling import ErrorType, classify_error
 from src.health_checks import APIHealthMonitor
 from src.models import AIRequest, PerplexityConfig
 from src.perplexity_processing import _parse_agent_response, process_perplexity_message
+from tests.helpers import sdk_status_error
 
 URL_ONE = "https://search.example/one"
 URL_TWO = "https://search.example/two"
@@ -77,19 +78,11 @@ class VersionedModelsClient:
 
 
 def _api_error(
-    exception_type: type[Exception],
+    exception_type: type[openai.APIStatusError],
     status_code: int,
     message: str,
-) -> Exception:
-    return exception_type(
-        message,
-        response=SimpleNamespace(
-            status_code=status_code,
-            headers={},
-            request=SimpleNamespace(),
-        ),
-        body=None,
-    )
+) -> openai.APIStatusError:
+    return sdk_status_error(exception_type, status_code, message=message)
 
 
 @pytest.mark.asyncio

@@ -1,7 +1,6 @@
 """Regression tests for retry policy decisions."""
 
 import logging
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
@@ -20,25 +19,9 @@ from src.error_handling import (
 from tests.helpers import (
     assert_no_provider_body_in_logs,
     provider_status_error,
+    sdk_connection_error,
+    sdk_status_error,
 )
-
-
-def _api_response(status_code: int, headers: dict[str, str] | None = None):
-    return SimpleNamespace(
-        status_code=status_code,
-        headers=headers or {},
-        request=SimpleNamespace(),
-    )
-
-
-def _api_error(
-    exception_type: type[Exception],
-    status_code: int,
-    headers: dict[str, str] | None = None,
-) -> Exception:
-    return exception_type(
-        "request failed", response=_api_response(status_code, headers), body=None
-    )
 
 
 def _http_status_error(status_code: int) -> httpx.HTTPStatusError:
@@ -80,7 +63,7 @@ async def test_401_is_not_retried():
 
 @pytest.mark.asyncio
 async def test_400_is_not_retried():
-    attempts, delays = await _run_raising(_api_error(openai.BadRequestError, 400))
+    attempts, delays = await _run_raising(sdk_status_error(openai.BadRequestError, 400))
 
     assert attempts == 1
     assert delays == []
@@ -95,7 +78,7 @@ async def test_429_honours_retry_after():
         exponential_base=2.0,
         jitter=False,
     )
-    error = _api_error(openai.RateLimitError, 429, {"Retry-After": "3"})
+    error = sdk_status_error(openai.RateLimitError, 429, headers={"Retry-After": "3"})
 
     attempts, delays = await _run_raising(error, config)
 
@@ -106,7 +89,7 @@ async def test_429_honours_retry_after():
 
 @pytest.mark.asyncio
 async def test_500_is_retried():
-    attempts, delays = await _run_raising(_api_error(openai.InternalServerError, 500))
+    attempts, delays = await _run_raising(sdk_status_error(openai.InternalServerError, 500))
 
     assert attempts == 2
     assert len(delays) == 1
@@ -146,7 +129,7 @@ async def test_retry_warning_does_not_log_provider_body(caplog):
 
 @pytest.mark.asyncio
 async def test_read_timeout_is_not_retried():
-    attempts, delays = await _run_raising(openai.APITimeoutError(request=SimpleNamespace()))
+    attempts, delays = await _run_raising(sdk_connection_error(timeout=True))
 
     assert attempts == 1
     assert delays == []
@@ -200,7 +183,7 @@ async def _run_raising_from(
 async def test_wrapped_connect_timeout_is_retried():
     """A connect timeout sent nothing, so it is safe to try again."""
     cause = httpx2.ConnectTimeout("connect timed out")
-    error = openai.APITimeoutError(request=SimpleNamespace())
+    error = sdk_connection_error(timeout=True)
 
     attempts, delays = await _run_raising_from(error, cause)
 
@@ -212,7 +195,7 @@ async def test_wrapped_connect_timeout_is_retried():
 async def test_wrapped_read_timeout_is_not_retried():
     """A read timeout may have been served, so it is not retried."""
     cause = httpx2.ReadTimeout("read timed out")
-    error = openai.APITimeoutError(request=SimpleNamespace())
+    error = sdk_connection_error(timeout=True)
 
     attempts, delays = await _run_raising_from(error, cause)
 
@@ -224,7 +207,7 @@ async def test_wrapped_read_timeout_is_not_retried():
 async def test_wrapped_connect_error_is_retried():
     """A connect error never established the request."""
     cause = httpx2.ConnectError("connection refused")
-    error = openai.APIConnectionError(message="connection failed", request=SimpleNamespace())
+    error = sdk_connection_error("connection failed")
 
     attempts, delays = await _run_raising_from(error, cause)
 
@@ -236,7 +219,7 @@ async def test_wrapped_connect_error_is_retried():
 async def test_wrapped_read_error_is_not_retried():
     """A read error can arrive after the provider already served the request."""
     cause = httpx2.ReadError("connection dropped")
-    error = openai.APIConnectionError(message="connection failed", request=SimpleNamespace())
+    error = sdk_connection_error("connection failed")
 
     attempts, delays = await _run_raising_from(error, cause)
 
@@ -248,7 +231,7 @@ async def test_wrapped_read_error_is_not_retried():
 async def test_wrapped_remote_protocol_error_is_not_retried():
     """A protocol error after send is not proof the request can be replayed."""
     cause = httpx2.RemoteProtocolError("peer closed connection")
-    error = openai.APIConnectionError(message="connection failed", request=SimpleNamespace())
+    error = sdk_connection_error("connection failed")
 
     attempts, delays = await _run_raising_from(error, cause)
 
@@ -259,10 +242,7 @@ async def test_wrapped_remote_protocol_error_is_not_retried():
 @pytest.mark.asyncio
 async def test_host_port_number_is_not_read_as_an_http_status():
     """Port 443 in a connect message is not a 443 status code."""
-    error = openai.APIConnectionError(
-        message="Cannot connect to host discord.com:443 ssl:default",
-        request=SimpleNamespace(),
-    )
+    error = sdk_connection_error("Cannot connect to host discord.com:443 ssl:default")
 
     attempts, delays = await _run_raising(error)
 
@@ -320,7 +300,7 @@ async def test_structured_429_retry_after_is_capped_at_thirty_seconds():
         exponential_base=2.0,
         jitter=False,
     )
-    error = _api_error(openai.RateLimitError, 429, {"Retry-After": "120"})
+    error = sdk_status_error(openai.RateLimitError, 429, headers={"Retry-After": "120"})
 
     attempts, delays = await _run_raising(error, config)
 
@@ -331,9 +311,10 @@ async def test_structured_429_retry_after_is_capped_at_thirty_seconds():
 @pytest.mark.asyncio
 async def test_insufficient_quota_is_not_retried():
     """A quota error keeps its auth classification and is not retried."""
-    error = openai.RateLimitError(
-        "quota exceeded",
-        response=_api_response(429),
+    error = sdk_status_error(
+        openai.RateLimitError,
+        429,
+        message="quota exceeded",
         body={"error": {"code": "insufficient_quota", "message": "quota exhausted"}},
     )
 
@@ -348,9 +329,12 @@ async def test_insufficient_quota_is_not_retried():
 
 def _real_rate_limit_error(retry_after: str) -> openai.RateLimitError:
     """Build a real SDK rate-limit error around a real HTTP response."""
-    request = httpx.Request("POST", "https://api.perplexity.ai/v1/responses")
-    response = httpx.Response(429, request=request, headers={"Retry-After": retry_after})
-    return openai.RateLimitError("rate limited", response=response, body=None)
+    return sdk_status_error(
+        openai.RateLimitError,
+        429,
+        message="rate limited",
+        headers={"Retry-After": retry_after},
+    )
 
 
 @pytest.mark.parametrize("header", ["nan", "inf", "-5", "", "abc", "1e999"])
