@@ -345,6 +345,23 @@ def test_https_angle_bracket_link_keeps_todays_output() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    "source",
+    [
+        "<http://a/?u=http://evil.example/x>",
+        "http://a/?u=http://evil.example/x",
+    ],
+    ids=["autolink", "plain-text"],
+)
+def test_every_scheme_in_one_run_is_neutralised(source: str) -> None:
+    """A second scheme in the same run must not stay live behind an autolink."""
+    sanitized = sanitize_for_discord(source)
+
+    assert "http://evil.example" not in sanitized
+    assert sanitized.count("http://" + ZERO_WIDTH_SPACE) == 2
+    _assert_no_live_link(sanitized, source, "multi-scheme")
+
+
 def test_bare_www_address_is_neutralised() -> None:
     """A bare www address in model text gets a zero-width space after www."""
     sanitized = sanitize_for_discord("visit www.example.com now")

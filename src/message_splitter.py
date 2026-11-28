@@ -1841,22 +1841,6 @@ def _split_url_trailing_punctuation(url: str) -> tuple[str, str]:
     return url, trailing
 
 
-def _neutralize_url(url: str) -> str:
-    """Make a URL non-clickable while keeping it readable.
-
-    Discord autolinks bare scheme-qualified text. Inserting a zero-width space
-    after the first scheme terminator keeps the URL legible but stops Discord
-    from recognising it as a link, whatever the scheme is.
-    """
-    separator = url.find("://")
-    if separator < 0:
-        return url
-    insert_at = separator + len("://")
-    if url.startswith(_ZERO_WIDTH_SPACE, insert_at):
-        return url
-    return f"{url[:insert_at]}{_ZERO_WIDTH_SPACE}{url[insert_at:]}"
-
-
 def _is_escaped(text: str, position: int) -> bool:
     """Return True when a backslash escapes the character at ``position``."""
     backslashes = 0
@@ -1900,7 +1884,7 @@ def _link_output(text: str, link: _LinkSpan, render: Any, depth: int) -> str:
     if link.kind == "email_autolink":
         return _neutralize_address(link.destination)
     if link.kind == "uri_autolink":
-        return _neutralize_url(link.destination)
+        return _neutralize_plain(link.destination)
     return render(link.label_start, link.label_end, depth + 1)
 
 
