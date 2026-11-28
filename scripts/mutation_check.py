@@ -16,51 +16,28 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 
-_IGNORED_DIRECTORIES = frozenset(
-    {
-        ".git",
-        ".venv",
-        "__pycache__",
-        ".pytest_cache",
-        ".ruff_cache",
-        ".mypy_cache",
-        ".tox",
-        ".hermes",
-        "_build",
-        "build",
-        "dist",
-        "htmlcov",
-        "node_modules",
-    }
-)
-_IGNORED_FILES = frozenset({".coverage", "bot.log", ".bot.pid"})
-_KEPT_INI_FILES = frozenset({"config.ini.example", "tox.ini"})
 
-
-def _is_ignored_workspace_entry(directory: str, name: str) -> bool:
-    """Return True when one checkout entry must stay out of the scratch copy."""
-    path = Path(directory) / name
-    if path.is_dir() and name in _IGNORED_DIRECTORIES:
-        return True
-    if name in _IGNORED_FILES or name.endswith((".pyc", ".pyo")):
-        return True
-    if name == ".env" or (name.startswith(".env.") and name != ".env.example"):
-        return True
-    if name.endswith(".log") or ".log-" in name:
-        return True
-    if name.endswith((".ini.bak",)) or ".ini.bak-" in name:
-        return True
-    return name.endswith(".ini") and name not in _KEPT_INI_FILES
-
-
-def _ignore_workspace(directory: str, names: list[str]) -> set[str]:
-    """Return children of one directory that must not enter the scratch copy."""
-    return {name for name in names if _is_ignored_workspace_entry(directory, name)}
+def _tracked_paths(source: Path) -> list[str]:
+    """Return the checkout's tracked paths, or fail when git cannot list them."""
+    completed = subprocess.run(
+        ["git", "-C", str(source), "ls-files", "-z"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if completed.returncode != 0:
+        message = f"git ls-files failed in {source}"
+        raise RuntimeError(message)
+    return [path for path in completed.stdout.split("\0") if path]
 
 
 def _copy_workspace(source: Path, destination: Path) -> None:
-    """Copy the checkout into a scratch tree without VCS state, caches, or secrets."""
-    shutil.copytree(source, destination, ignore=_ignore_workspace, symlinks=True)
+    """Copy only tracked files, so no VCS state, cache, or local secret enters."""
+    destination.mkdir()
+    for relative in _tracked_paths(source):
+        target = destination / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source / relative, target, follow_symlinks=False)
 
 
 @dataclass(frozen=True)
@@ -164,21 +141,16 @@ MUTATIONS = [
         test="tests/test_bot_conversation_guard.py",
         old='= "" if author_is_bot else f"{message.author.mention} "',
         new=(
-            '= f"{message.author.mention} " if author_is_bot '
-            'else f"{message.author.mention} "'
+            '= f"{message.author.mention} " if author_is_bot ' 'else f"{message.author.mention} "'
         ),
     ),
     Mutation(
         name="openai-uses-perplexity-model",
         path="src/message_processor.py",
         test="tests/test_end_to_end.py",
-        old=(
-            "        openai_config = OpenAIConfig(\n"
-            '            model=deps["GPT_MODEL"],'
-        ),
+        old=("        openai_config = OpenAIConfig(\n" '            model=deps["GPT_MODEL"],'),
         new=(
-            "        openai_config = OpenAIConfig(\n"
-            '            model=deps["PERPLEXITY_MODEL"],'
+            "        openai_config = OpenAIConfig(\n" '            model=deps["PERPLEXITY_MODEL"],'
         ),
     ),
     Mutation(
@@ -208,22 +180,15 @@ MUTATIONS = [
             '        "conversation_digest": digest,'
         ),
         new=(
-            '        "conversation_scope": str(scope_id),\n'
-            '        "conversation_digest": "",'
+            '        "conversation_scope": str(scope_id),\n' '        "conversation_digest": "",'
         ),
     ),
     Mutation(
         name="rate-limit-uses-wall-clock",
         path="src/rate_limits.py",
         test="tests/test_rate_limit_clock.py",
-        old=(
-            "        current_time = time.monotonic()\n"
-            "        log_method = None"
-        ),
-        new=(
-            "        current_time = time.time()\n"
-            "        log_method = None"
-        ),
+        old=("        current_time = time.monotonic()\n" "        log_method = None"),
+        new=("        current_time = time.time()\n" "        log_method = None"),
     ),
     Mutation(
         name="retry-read-timeouts",
@@ -282,10 +247,7 @@ MUTATIONS = [
         name="protect-misaligned-inline-span",
         path="src/message_splitter.py",
         test="tests/test_code_protection.py",
-        old=(
-            "        or opener_index % 2\n"
-            "        or closer_index != opener_index + 1\n"
-        ),
+        old=("        or opener_index % 2\n" "        or closer_index != opener_index + 1\n"),
         new="",
     ),
     Mutation(
@@ -293,13 +255,10 @@ MUTATIONS = [
         path="src/message_splitter.py",
         test="tests/test_code_protection.py",
         old=(
-            '    accepted = [fence for fence in parse.fences '
+            "    accepted = [fence for fence in parse.fences "
             'if fence.marker == "```" and fence.closed]\n'
         ),
-        new=(
-            '    accepted = [fence for fence in parse.fences '
-            'if fence.marker == "```"]\n'
-        ),
+        new=("    accepted = [fence for fence in parse.fences " 'if fence.marker == "```"]\n'),
     ),
     Mutation(
         name="protect-fence-with-inner-run",
@@ -518,8 +477,7 @@ def _print_table(results: list[Result], total_duration: float) -> None:
     width_name = max(len("Mutation"), *(len(result.mutation.name) for result in results))
     width_test = max(len("Catcher"), *(len(result.mutation.test) for result in results))
     header = (
-        f"{'Mutation':<{width_name}}  {'Catcher':<{width_test}}  "
-        f"{'Result':<8}  {'Seconds':>7}"
+        f"{'Mutation':<{width_name}}  {'Catcher':<{width_test}}  " f"{'Result':<8}  {'Seconds':>7}"
     )
     print()
     print(header)

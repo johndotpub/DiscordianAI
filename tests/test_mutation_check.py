@@ -2,6 +2,8 @@
 
 import importlib.util
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 
 import pytest
@@ -39,29 +41,54 @@ def test_every_mutation_anchor_matches_the_current_source(checker):
     assert not stale, f"Stale mutation anchors: {stale}"
 
 
-def test_workspace_copy_excludes_vcs_caches_and_local_config(checker, tmp_path):
+def test_workspace_copy_includes_only_tracked_files(checker, tmp_path):
     """Mutations must never touch the real checkout or copy local secrets."""
     source = tmp_path / "source"
-    (source / "src").mkdir(parents=True)
-    (source / "src" / "main.py").write_text("VALUE = 1\n", encoding="utf-8")
-    (source / ".git").mkdir()
-    (source / ".git" / "config").write_text("secret", encoding="utf-8")
+    tracked = {
+        "src/main.py": "VALUE = 1\n",
+        "config.ini.example": "[Discord]\n",
+        "tox.ini": "[tox]\n",
+    }
+    for relative, text in tracked.items():
+        path = source / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
     (source / "__pycache__").mkdir()
     (source / "__pycache__" / "main.pyc").write_bytes(b"cache")
     (source / ".venv").mkdir()
-    (source / "config.ini.example").write_text("[Discord]\n", encoding="utf-8")
-    (source / "tox.ini").write_text("[tox]\n", encoding="utf-8")
     (source / "bot.ini").write_text("DISCORD_TOKEN=local\n", encoding="utf-8")
     (source / ".env").write_text("DISCORD_TOKEN=local\n", encoding="utf-8")
     (source / "bot.log-2026-10-30.gz").write_bytes(b"log")
+    (source / "untracked.txt").write_text("local\n", encoding="utf-8")
+    git = shutil.which("git")
+    assert git is not None
+    subprocess.run(  # noqa: S603 - resolved git executable, no shell
+        [git, "init", "-q"],
+        cwd=source,
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(  # noqa: S603 - resolved git executable, no shell
+        [git, "add", *tracked],
+        cwd=source,
+        check=True,
+        capture_output=True,
+    )
 
     destination = tmp_path / "copy"
     checker._copy_workspace(source, destination)
 
-    assert (destination / "src" / "main.py").is_file()
-    assert (destination / "config.ini.example").is_file()
-    assert (destination / "tox.ini").is_file()
-    for excluded in (".git", "__pycache__", ".venv", "bot.ini", ".env", "bot.log-2026-10-30.gz"):
+    for relative, text in tracked.items():
+        assert (destination / relative).read_text(encoding="utf-8") == text
+    for excluded in (
+        ".git",
+        "__pycache__",
+        ".venv",
+        "bot.ini",
+        ".env",
+        "bot.log-2026-10-30.gz",
+        "untracked.txt",
+    ):
         assert not (destination / excluded).exists(), f"{excluded} entered the scratch copy"
 
 
