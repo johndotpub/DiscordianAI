@@ -5,22 +5,29 @@
 # loop, PID-file cleanup, and straggler matching can be exercised without
 # starting the bot.
 
-if ! declare -F log >/dev/null 2>&1; then
-    log() { printf '[launcher] %s\n' "$1" >&2; }
-fi
+_LAUNCHER_STOP_TIMEOUT=10
+
+# Resolve a path to an absolute path, keeping the input when realpath is
+# unavailable. A relative input is resolved against the current directory.
+canonical_path() {
+    local path="$1"
+
+    if [[ "${path}" != /* ]]; then
+        path="${PWD}/${path}"
+    fi
+    realpath -m -- "${path}" 2>/dev/null || realpath -- "${path}" 2>/dev/null || printf '%s\n' "${path}"
+}
 
 # Resolve a config path to the absolute path that identifies one instance.
 resolve_config_path() {
     local project_dir="$1"
     local config_file="$2"
-    local candidate
 
     if [[ "${config_file}" = /* ]]; then
-        candidate="${config_file}"
+        canonical_path "${config_file}"
     else
-        candidate="${project_dir}/${config_file}"
+        canonical_path "${project_dir}/${config_file}"
     fi
-    realpath -m -- "${candidate}" 2>/dev/null || realpath -- "${candidate}" 2>/dev/null || printf '%s\n' "${candidate}"
 }
 
 # Print the absolute path of a config file, or explain why it is unusable.
@@ -110,18 +117,19 @@ process_conf_argument() {
 # --conf value is resolved against the process's own working directory.
 process_uses_config() {
     local pid="$1"
-    local expected_config="$2"
+    local expected_config
     local conf_arg cwd resolved
 
+    expected_config="$(canonical_path "$2")"
     conf_arg="$(process_conf_argument "${pid}")"
     [[ -n "${conf_arg}" ]] || return 1
 
     if [[ "${conf_arg}" = /* ]]; then
-        resolved="$(realpath -m -- "${conf_arg}" 2>/dev/null || realpath -- "${conf_arg}" 2>/dev/null || printf '%s' "${conf_arg}")"
+        resolved="$(canonical_path "${conf_arg}")"
     else
         cwd="$(process_working_directory "${pid}")"
         [[ -n "${cwd}" ]] || return 1
-        resolved="$(realpath -m -- "${cwd}/${conf_arg}" 2>/dev/null || realpath -- "${cwd}/${conf_arg}" 2>/dev/null || printf '%s' "${cwd}/${conf_arg}")"
+        resolved="$(canonical_path "${cwd}/${conf_arg}")"
     fi
 
     [[ "${resolved}" == "${expected_config}" ]]
@@ -130,12 +138,12 @@ process_uses_config() {
 # Seconds to wait for a signalled process before forcing it. Tests and unusual
 # supervisors can shorten it; the default keeps the documented 10 seconds.
 launcher_stop_timeout() {
-    local timeout="${DISCORDIANAI_STOP_TIMEOUT:-10}"
+    local timeout="${DISCORDIANAI_STOP_TIMEOUT:-${_LAUNCHER_STOP_TIMEOUT}}"
 
     if [[ "${timeout}" =~ ^[0-9]+$ ]]; then
         printf '%s\n' "${timeout}"
     else
-        printf '10\n'
+        printf '%s\n' "${_LAUNCHER_STOP_TIMEOUT}"
     fi
 }
 
@@ -161,7 +169,7 @@ process_is_running() {
 # liveness afterwards; this returns successfully even when the timeout expires.
 wait_for_exit() {
     local pid="$1"
-    local timeout="${2:-10}"
+    local timeout="$2"
     local checks=$((timeout * 10))
     local waited=0
 
@@ -251,12 +259,11 @@ stop_legacy_pid_file_instance() {
 # so two checkouts that both use bot.ini do not match each other.
 straggler_pids() {
     local config_file="$1"
-    local resolved pid
+    local pid
 
-    resolved="$(realpath -m -- "${config_file}" 2>/dev/null || realpath -- "${config_file}" 2>/dev/null || printf '%s' "${config_file}")"
     while IFS= read -r pid; do
         [[ -n "${pid}" ]] || continue
-        if process_uses_config "${pid}" "${resolved}"; then
+        if process_uses_config "${pid}" "${config_file}"; then
             printf '%s\n' "${pid}"
         fi
     done < <(pgrep -f -- 'src\.main.*--conf' 2>/dev/null || true)

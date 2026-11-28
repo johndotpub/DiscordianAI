@@ -209,7 +209,6 @@ fi
 # ── Logging ───────────────────────────────────────────────────────────
 log() { printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1"; }
 
-# Refuse a missing config before any running instance is signalled.
 CONFIG_PATH="$(require_config_file "${PROJECT_DIR}" "${CONFIG_FILE}")" || exit 1
 
 # ── 1. Change to project directory ────────────────────────────────────
@@ -308,16 +307,10 @@ log "✓ All core dependencies available"
 log "Stopping any existing instances..."
 my_pid="$$"
 
-# The legacy shared file is used only when it records this same config.
 stop_legacy_pid_file_instance "${LEGACY_PID_FILE}" "${CONFIG_PATH}" || exit 1
 
-# By this config's PID file. The helper removes the file even when the process
-# already died.
 stop_pid_file_instance "${PID_FILE}" "${CONFIG_PATH}" || exit 1
 
-# Stragglers for this config only (but not ourselves). A different config's
-# instance is a different managed service and must keep running. Each straggler
-# gets the same bounded wait as the PID-file path before a new bot starts.
 for pid in $(straggler_pids "${CONFIG_PATH}"); do
     if [[ "${pid}" != "${my_pid}" ]]; then
         log "Killing stray process ${pid} for ${CONFIG_PATH}"
