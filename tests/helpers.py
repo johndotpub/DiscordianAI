@@ -5,10 +5,8 @@ This module contains common fake classes and helper functions used across
 multiple test files to eliminate duplication and maintain DRY principles.
 """
 
-import ast
 import asyncio
 import json
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -306,22 +304,7 @@ def config_env_keys() -> set[str]:
     """Return every environment key the config loader reads."""
     from src.config import _CONFIG_DEFAULTS
 
-    source = Path(__file__).resolve().parents[1] / "src" / "config.py"
-    tree = ast.parse(source.read_text(encoding="utf-8"))
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.FunctionDef) or node.name != "_apply_env_overrides":
-            continue
-        for statement in node.body:
-            if not isinstance(statement, ast.Assign):
-                continue
-            if not any(
-                isinstance(target, ast.Name) and target.id == "env_keys"
-                for target in statement.targets
-            ):
-                continue
-            return set(_CONFIG_DEFAULTS) | set(ast.literal_eval(statement.value))
-    msg = "Could not find env_keys in src/config.py"
-    raise AssertionError(msg)
+    return set(_CONFIG_DEFAULTS)
 
 
 def _search_results_for(citations: list[str]) -> list[dict[str, str]]:

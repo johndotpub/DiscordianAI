@@ -312,9 +312,7 @@ def _config_error_line_numbers(error: BaseException) -> list[int]:
     lines: set[int] = set()
     errors = getattr(error, "errors", None)
     if isinstance(errors, list):
-        for entry in errors:
-            if isinstance(entry, tuple) and entry and isinstance(entry[0], int):
-                lines.add(entry[0])
+        lines.update(lineno for lineno, _ in errors)
     lineno = getattr(error, "lineno", None)
     if isinstance(lineno, int):
         lines.add(lineno)
@@ -324,7 +322,7 @@ def _config_error_line_numbers(error: BaseException) -> list[int]:
 class ConfigFileError(RuntimeError):
     """Raised when an explicitly requested configuration file cannot be used."""
 
-    def __init__(self, path: Path | str, error: object) -> None:
+    def __init__(self, path: Path | str, error: BaseException) -> None:
         """Build the fatal startup message without reproducing parser text.
 
         The message names the file, the error class, and any source line
@@ -332,8 +330,8 @@ class ConfigFileError(RuntimeError):
         message, so that text is deliberately left out to keep a token or
         other secret in the file out of the fatal log.
         """
-        error_name = type(error).__name__ if isinstance(error, BaseException) else "Error"
-        lines = _config_error_line_numbers(error) if isinstance(error, BaseException) else []
+        error_name = type(error).__name__
+        lines = _config_error_line_numbers(error)
         if lines:
             label = "line" if len(lines) == 1 else "lines"
             location = f" at {label} {', '.join(str(line) for line in lines)}"
@@ -454,14 +452,14 @@ def load_config(config_file: str | None = None, base_folder: str | None = None) 
 # A blank API key is an explicit "provider disabled" signal, and a blank
 # REASONING_EFFORT means "omit the parameter". Every other blank value is
 # treated as if the option were absent, so its documented default applies.
-_EXPLICIT_EMPTY_KEYS = frozenset({"OPENAI_API_KEY", "PERPLEXITY_API_KEY"})
+_EXPLICIT_EMPTY_KEYS = frozenset({"OPENAI_API_KEY", "PERPLEXITY_API_KEY", "REASONING_EFFORT"})
 
 
 def _is_unset_value(key: str, value: Any) -> bool:
     """Return True when a parsed value should fall back to its default."""
     if value is None:
         return True
-    if key in _EXPLICIT_EMPTY_KEYS or key == "REASONING_EFFORT":
+    if key in _EXPLICIT_EMPTY_KEYS:
         return False
     return isinstance(value, str) and not value.strip()
 
@@ -618,24 +616,19 @@ _ENV_LIST_KEYS = frozenset({"ALLOWED_CHANNELS", "ALLOWED_GUILDS"})
 _ENV_ID_LIST_KEYS = frozenset({"ALLOWED_CHANNEL_IDS", "ALLOWED_GUILD_IDS"})
 
 
-def _apply_env_int(
-    config_data: dict[str, Any], key: str, value: str, logger: logging.Logger
+def _apply_env_number(
+    config_data: dict[str, Any],
+    key: str,
+    value: str,
+    cast: type[int] | type[float],
+    logger: logging.Logger,
 ) -> None:
-    """Coerce one integer environment override, warning on a malformed value."""
+    """Coerce one numeric environment override, warning on a malformed value."""
     try:
-        config_data[key] = int(value)
+        config_data[key] = cast(value)
     except (ValueError, TypeError):
-        logger.warning("Invalid integer for %s: %s", key, value)
-
-
-def _apply_env_float(
-    config_data: dict[str, Any], key: str, value: str, logger: logging.Logger
-) -> None:
-    """Coerce one float environment override, warning on a malformed value."""
-    try:
-        config_data[key] = float(value)
-    except (ValueError, TypeError):
-        logger.warning("Invalid float for %s: %s", key, value)
+        noun = "integer" if cast is int else "float"
+        logger.warning("Invalid %s for %s: %s", noun, key, value)
 
 
 def _apply_env_bool(
@@ -659,16 +652,16 @@ def _apply_single_env_override(
     config_data: dict[str, Any], key: str, value: str, logger: logging.Logger
 ) -> None:
     """Apply a single environment variable override."""
-    if not value.strip() and key not in _EXPLICIT_EMPTY_KEYS and key != "REASONING_EFFORT":
+    if not value.strip() and key not in _EXPLICIT_EMPTY_KEYS:
         return
     if key in _ENV_LIST_KEYS:
         config_data[key] = [c.strip().lstrip("#").strip() for c in value.split(",") if c.strip()]
     elif key in _ENV_ID_LIST_KEYS:
         config_data[key] = _parse_channel_ids(value, logger, source=key)
     elif key in _ENV_INT_KEYS:
-        _apply_env_int(config_data, key, value, logger)
+        _apply_env_number(config_data, key, value, int, logger)
     elif key in _ENV_FLOAT_KEYS:
-        _apply_env_float(config_data, key, value, logger)
+        _apply_env_number(config_data, key, value, float, logger)
     elif key in _ENV_BOOL_KEYS:
         _apply_env_bool(config_data, key, value, logger)
     else:
@@ -782,23 +775,14 @@ def _parse_orchestrator_config(
         logger,
         section="Orchestrator",
     )
-    config_data["ROUTER_MODE"] = _get_str_safe(
-        config,
-        "ROUTER_MODE",
-        _CONFIG_DEFAULTS["ROUTER_MODE"],
-        section="Orchestrator",
+    config_data["ROUTER_MODE"] = config.get(
+        "Orchestrator", "ROUTER_MODE", fallback=_CONFIG_DEFAULTS["ROUTER_MODE"]
     )
-    config_data["ROUTER_CLEF_API_KEY"] = _get_str_safe(
-        config,
-        "ROUTER_CLEF_API_KEY",
-        _CONFIG_DEFAULTS["ROUTER_CLEF_API_KEY"],
-        section="Orchestrator",
+    config_data["ROUTER_CLEF_API_KEY"] = config.get(
+        "Orchestrator", "ROUTER_CLEF_API_KEY", fallback=_CONFIG_DEFAULTS["ROUTER_CLEF_API_KEY"]
     )
-    config_data["ROUTER_CLEF_MODEL"] = _get_str_safe(
-        config,
-        "ROUTER_CLEF_MODEL",
-        _CONFIG_DEFAULTS["ROUTER_CLEF_MODEL"],
-        section="Orchestrator",
+    config_data["ROUTER_CLEF_MODEL"] = config.get(
+        "Orchestrator", "ROUTER_CLEF_MODEL", fallback=_CONFIG_DEFAULTS["ROUTER_CLEF_MODEL"]
     )
     config_data["ROUTER_CLEF_THRESHOLD"] = _get_float_safe(
         config,
@@ -823,19 +807,13 @@ def _parse_logging_config(
     logger: logging.Logger,
 ) -> None:
     """Parse Logging section of configuration."""
-    config_data["LOG_FILE"] = _get_str_safe(
-        config,
-        "LOG_FILE",
-        _CONFIG_DEFAULTS["LOG_FILE"],
-        section="Logging",
+    config_data["LOG_FILE"] = (
+        config.get("Logging", "LOG_FILE", fallback=None) or _CONFIG_DEFAULTS["LOG_FILE"]
     )
     if base_folder and not Path(config_data["LOG_FILE"]).is_absolute():
         config_data["LOG_FILE"] = str(Path(base_folder) / config_data["LOG_FILE"])
-    config_data["LOG_LEVEL"] = _get_str_safe(
-        config,
-        "LOG_LEVEL",
-        _CONFIG_DEFAULTS["LOG_LEVEL"],
-        section="Logging",
+    config_data["LOG_LEVEL"] = config.get(
+        "Logging", "LOG_LEVEL", fallback=_CONFIG_DEFAULTS["LOG_LEVEL"]
     )
     config_data["DISCORDIANAI_LOG_COLOR"] = _get_bool_safe(
         config,
@@ -859,11 +837,8 @@ def _parse_health_config(
         logger,
         section="Health",
     )
-    config_data["HEALTH_HOST"] = _get_str_safe(
-        config,
-        "HEALTH_HOST",
-        _CONFIG_DEFAULTS["HEALTH_HOST"],
-        section="Health",
+    config_data["HEALTH_HOST"] = config.get(
+        "Health", "HEALTH_HOST", fallback=_CONFIG_DEFAULTS["HEALTH_HOST"]
     )
     config_data["HEALTH_PORT"] = _get_int_safe(
         config,
@@ -885,11 +860,8 @@ def _parse_discord_config(
     config: configparser.ConfigParser, config_data: dict[str, Any], logger: logging.Logger
 ) -> None:
     """Parse Discord section of configuration."""
-    config_data["DISCORD_TOKEN"] = _get_str_safe(
-        config,
-        "DISCORD_TOKEN",
-        _CONFIG_DEFAULTS["DISCORD_TOKEN"],
-        section="Discord",
+    config_data["DISCORD_TOKEN"] = config.get(
+        "Discord", "DISCORD_TOKEN", fallback=_CONFIG_DEFAULTS["DISCORD_TOKEN"]
     )
     channels_str = config.get("Discord", "ALLOWED_CHANNELS", fallback="")
     config_data["ALLOWED_CHANNELS"] = [c.strip() for c in channels_str.split(",") if c.strip()]
@@ -909,23 +881,14 @@ def _parse_discord_config(
         logger,
         source="Discord.ALLOWED_GUILD_IDS",
     )
-    config_data["BOT_PRESENCE"] = _get_str_safe(
-        config,
-        "BOT_PRESENCE",
-        _CONFIG_DEFAULTS["BOT_PRESENCE"],
-        section="Discord",
+    config_data["BOT_PRESENCE"] = config.get(
+        "Discord", "BOT_PRESENCE", fallback=_CONFIG_DEFAULTS["BOT_PRESENCE"]
     )
-    config_data["ACTIVITY_TYPE"] = _get_str_safe(
-        config,
-        "ACTIVITY_TYPE",
-        _CONFIG_DEFAULTS["ACTIVITY_TYPE"],
-        section="Discord",
+    config_data["ACTIVITY_TYPE"] = config.get(
+        "Discord", "ACTIVITY_TYPE", fallback=_CONFIG_DEFAULTS["ACTIVITY_TYPE"]
     )
-    config_data["ACTIVITY_STATUS"] = _get_str_safe(
-        config,
-        "ACTIVITY_STATUS",
-        _CONFIG_DEFAULTS["ACTIVITY_STATUS"],
-        section="Discord",
+    config_data["ACTIVITY_STATUS"] = config.get(
+        "Discord", "ACTIVITY_STATUS", fallback=_CONFIG_DEFAULTS["ACTIVITY_STATUS"]
     )
 
 
@@ -933,34 +896,28 @@ def _parse_default_config(
     config: configparser.ConfigParser, config_data: dict[str, Any], logger: logging.Logger
 ) -> None:
     """Parse Default section of configuration."""
-    config_data["OPENAI_API_KEY"] = _get_str_safe(
-        config,
-        "OPENAI_API_KEY",
-        _CONFIG_DEFAULTS["OPENAI_API_KEY"],
-        allow_empty=True,
+    config_data["OPENAI_API_KEY"] = config.get(
+        "Default", "OPENAI_API_KEY", fallback=_CONFIG_DEFAULTS["OPENAI_API_KEY"]
     )
-    config_data["OPENAI_API_URL"] = _get_str_safe(
-        config, "OPENAI_API_URL", _CONFIG_DEFAULTS["OPENAI_API_URL"]
+    config_data["OPENAI_API_URL"] = config.get(
+        "Default", "OPENAI_API_URL", fallback=_CONFIG_DEFAULTS["OPENAI_API_URL"]
     )
-    config_data["GPT_MODEL"] = _get_str_safe(config, "GPT_MODEL", _CONFIG_DEFAULTS["GPT_MODEL"])
+    config_data["GPT_MODEL"] = config.get(
+        "Default", "GPT_MODEL", fallback=_CONFIG_DEFAULTS["GPT_MODEL"]
+    )
     # An explicit blank REASONING_EFFORT means "omit the parameter"; a missing
     # value falls back to the documented default later.
-    raw_reasoning_effort = config.get("Default", "REASONING_EFFORT", fallback=None)
-    if raw_reasoning_effort is not None:
-        config_data["REASONING_EFFORT"] = raw_reasoning_effort.strip()
+    config_data["REASONING_EFFORT"] = config.get("Default", "REASONING_EFFORT", fallback=None)
 
     # Perplexity API
-    config_data["PERPLEXITY_API_KEY"] = _get_str_safe(
-        config,
-        "PERPLEXITY_API_KEY",
-        _CONFIG_DEFAULTS["PERPLEXITY_API_KEY"],
-        allow_empty=True,
+    config_data["PERPLEXITY_API_KEY"] = config.get(
+        "Default", "PERPLEXITY_API_KEY", fallback=_CONFIG_DEFAULTS["PERPLEXITY_API_KEY"]
     )
-    config_data["PERPLEXITY_API_URL"] = _get_str_safe(
-        config, "PERPLEXITY_API_URL", _CONFIG_DEFAULTS["PERPLEXITY_API_URL"]
+    config_data["PERPLEXITY_API_URL"] = config.get(
+        "Default", "PERPLEXITY_API_URL", fallback=_CONFIG_DEFAULTS["PERPLEXITY_API_URL"]
     )
-    config_data["PERPLEXITY_MODEL"] = _get_str_safe(
-        config, "PERPLEXITY_MODEL", _CONFIG_DEFAULTS["PERPLEXITY_MODEL"]
+    config_data["PERPLEXITY_MODEL"] = config.get(
+        "Default", "PERPLEXITY_MODEL", fallback=_CONFIG_DEFAULTS["PERPLEXITY_MODEL"]
     )
 
     settings = [
@@ -985,8 +942,8 @@ def _parse_default_config(
                 raw_perplexity_output,
             )
 
-    config_data["SYSTEM_MESSAGE"] = _get_str_safe(
-        config, "SYSTEM_MESSAGE", _CONFIG_DEFAULTS["SYSTEM_MESSAGE"]
+    config_data["SYSTEM_MESSAGE"] = config.get(
+        "Default", "SYSTEM_MESSAGE", fallback=_CONFIG_DEFAULTS["SYSTEM_MESSAGE"]
     )
     config_data["WEB_TOOLS"] = _get_bool_safe(
         config,
@@ -1002,23 +959,6 @@ def _parse_default_config(
     )
     for key in ("VISION_MAX_IMAGES", "VISION_MAX_BYTES", "VISION_TOKEN_ESTIMATE"):
         config_data[key] = _get_int_safe(config, key, _CONFIG_DEFAULTS[key], logger)
-
-
-def _get_str_safe(
-    config: configparser.ConfigParser,
-    key: str,
-    default: str | None,
-    section: str = "Default",
-    *,
-    allow_empty: bool = False,
-) -> str | None:
-    """Get a string setting, treating a blank value as absent unless allowed."""
-    raw_value = config.get(section, key, fallback=None)
-    if raw_value is None:
-        return default
-    if not allow_empty and not raw_value.strip():
-        return default
-    return raw_value
 
 
 def _get_int_safe(
