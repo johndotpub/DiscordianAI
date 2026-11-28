@@ -8,8 +8,9 @@ This module provides comprehensive message utilities, including:
 """
 
 from bisect import bisect_left, bisect_right
+from collections import Counter
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import logging
 import re
 import threading
@@ -46,12 +47,6 @@ _SCHEME_SEPARATOR_PATTERN = re.compile(r"://(?!\u200b)")
 _ANGLE_SCHEME_PATTERN = re.compile(r"<(?=(?:[^\W_]|[+.\-])+://)")
 _BREAK_AFTER_MATCH = "\\g<0>" + _ZERO_WIDTH_SPACE
 _FULL_BYTE_RANGE = Range((0, 0), (0xFFFFFFFF, 0xFFFFFFFF), 0, 0xFFFFFFFF)
-_UTF8_ONE_BYTE_LIMIT = 0x80
-_UTF8_TWO_BYTE_LIMIT = 0x800
-_UTF8_THREE_BYTE_LIMIT = 0x10000
-_UTF8_SURROGATE_FIRST = 0xD800
-_UTF8_SURROGATE_LAST = 0xDFFF
-_UTF8_REPLACEMENT_SIZE = 1
 _CLOSING_DELIMITER_COUNT = 2
 _EMPHASIS_MARKERS = frozenset("*_~|")
 # The inline grammar slows sharply on delimiter-dense text. Above this many
@@ -130,6 +125,7 @@ class _InlineInfo:
     destination: str = ""
     label_start: int = 0
     label_end: int = 0
+    allowed: bool = False
 
 
 @dataclass(frozen=True)
@@ -155,41 +151,18 @@ class _CodeRegion:
     language: str = ""
 
 
-@dataclass(frozen=True)
-class _LinkSpan:
-    """A parser-reported link or autolink that may need rewriting."""
-
-    start: int
-    end: int
-    kind: str
-    destination: str = ""
-    label_start: int = 0
-    label_end: int = 0
-    allowed: bool = False
-
-
 _thread_state = threading.local()
-_PARSE_STATS = {
-    "calls": 0,
-    "bytes": 0,
-    "count_link_span_comparisons": 0,
-    "markdown_angle_scan_chars": 0,
-    "bare_scheme_skip_chars": 0,
-}
+_PARSE_STATS: Counter[str] = Counter()
 
 
 def _reset_parse_stats() -> None:
     """Reset the parser work counters used by the delivery complexity test."""
-    _PARSE_STATS["calls"] = 0
-    _PARSE_STATS["bytes"] = 0
-    _PARSE_STATS["count_link_span_comparisons"] = 0
-    _PARSE_STATS["markdown_angle_scan_chars"] = 0
-    _PARSE_STATS["bare_scheme_skip_chars"] = 0
+    _PARSE_STATS.clear()
 
 
 def _parse_stats() -> dict[str, int]:
     """Return a snapshot of the parser work counters."""
-    return dict(_PARSE_STATS)
+    return _PARSE_STATS.copy()
 
 
 def _parsers() -> tuple[Parser, Parser]:
@@ -202,10 +175,6 @@ def _parsers() -> tuple[Parser, Parser]:
 
 def _replace_surrogate_characters(text: str) -> str:
     """Replace lone UTF-16 surrogates so UTF-8 encoding cannot abort delivery."""
-    if not any(
-        _UTF8_SURROGATE_FIRST <= ord(character) <= _UTF8_SURROGATE_LAST for character in text
-    ):
-        return text
     return text.encode("utf-8", errors="replace").decode("utf-8")
 
 
@@ -219,19 +188,9 @@ def _byte_offsets(raw: bytes, text: str) -> tuple[int, ...]:
     offsets = [0] * (len(raw) + 1)
     byte_index = 0
     for character_index, character in enumerate(text):
-        code_point = ord(character)
-        if _UTF8_SURROGATE_FIRST <= code_point <= _UTF8_SURROGATE_LAST:
-            # Encoding with errors="replace" writes a one-byte "?" for a
-            # surrogate, so the offset table must use the same width.
-            size = _UTF8_REPLACEMENT_SIZE
-        elif code_point < _UTF8_ONE_BYTE_LIMIT:
-            size = 1
-        elif code_point < _UTF8_TWO_BYTE_LIMIT:
-            size = 2
-        elif code_point < _UTF8_THREE_BYTE_LIMIT:
-            size = 3
-        else:
-            size = 4
+        # Encoding with errors="replace" writes a one-byte "?" for a lone
+        # surrogate, so the offset table must use the same width.
+        size = len(character.encode("utf-8", errors="replace"))
         for offset in range(size):
             offsets[byte_index + offset] = character_index
         byte_index += size
@@ -538,71 +497,44 @@ def protected_code_regions(text: str) -> list[_CodeRegion]:
     return _filtered_code_regions(_parse_markdown(text))
 
 
-def _link_spans(parse: _MarkdownParse, allowed_urls: set[str]) -> list[_LinkSpan]:
+def _link_spans(parse: _MarkdownParse, allowed_urls: set[str]) -> list[_InlineInfo]:
     """Return parser-reported links and autolinks that sanitising may rewrite."""
-    spans: list[_LinkSpan] = []
-    for span in parse.inline:
-        if span.kind == "uri_autolink":
-            destination = span.destination
-            spans.append(
-                _LinkSpan(
-                    start=span.start,
-                    end=span.end,
-                    kind="uri_autolink",
-                    destination=destination,
-                    allowed=destination in allowed_urls,
-                )
-            )
-        elif span.kind == "email_autolink":
-            spans.append(
-                _LinkSpan(
-                    start=span.start,
-                    end=span.end,
-                    kind="email_autolink",
-                    destination=span.destination,
-                )
-            )
-        elif span.kind in {"inline_link", "image"}:
-            spans.append(
-                _LinkSpan(
-                    start=span.start,
-                    end=span.end,
-                    kind=span.kind,
-                    destination=span.destination,
-                    label_start=span.label_start,
-                    label_end=span.label_end,
-                    allowed=span.destination in allowed_urls,
-                )
-            )
-    return spans
+    return [
+        replace(
+            span,
+            allowed=span.kind != "email_autolink" and span.destination in allowed_urls,
+        )
+        for span in parse.inline
+        if span.kind != "code"
+    ]
 
 
-def _allowed_bare_url_spans(text: str, allowed_urls: set[str]) -> list[_LinkSpan]:
+def _allowed_bare_url_spans(text: str, allowed_urls: set[str]) -> list[_InlineInfo]:
     """Return occurrences of an exact trusted URL so the catch-all skips them."""
     if not allowed_urls:
         return []
-    spans: list[_LinkSpan] = []
+    spans: list[_InlineInfo] = []
     position = 0
     while True:
         scheme_match = _HTTP_SCHEME_PATTERN.search(text, position)
         if scheme_match is None:
-            _PARSE_STATS["bare_scheme_skip_chars"] += max(0, len(text) - position)
+            _PARSE_STATS["bare_scheme_skip_chars"] += len(text) - position
             return spans
         start = scheme_match.start()
-        _PARSE_STATS["bare_scheme_skip_chars"] += max(0, start - position)
+        _PARSE_STATS["bare_scheme_skip_chars"] += start - position
         end = start
         while end < len(text) and not text[end].isspace() and text[end] not in "<>":
             end += 1
-        core, _trailing = _split_url_trailing_punctuation(text[start:end])
+        core = text[start:end].rstrip(_URL_TRAILING_PUNCTUATION)
         core_end = start + len(core)
         if core in allowed_urls and text.startswith(core, start):
             after = text[core_end : core_end + 1]
             if not after or not (after.isalnum() or after in "-._~:/?#[]@!$&'()*+,;=%"):
-                spans.append(_LinkSpan(start=start, end=core_end, kind="bare"))
+                spans.append(_InlineInfo(start=start, end=core_end, kind="bare"))
         position = end
 
 
-def _allowed_markdown_link_spans(text: str, allowed_urls: set[str]) -> list[_LinkSpan]:
+def _allowed_markdown_link_spans(text: str, allowed_urls: set[str]) -> list[_InlineInfo]:
     """Return trusted link spans the CommonMark parser may not accept.
 
     Discord embed citation links use a doubled bracket (``[[1]](url)``).
@@ -615,10 +547,9 @@ def _allowed_markdown_link_spans(text: str, allowed_urls: set[str]) -> list[_Lin
     """
     if not allowed_urls:
         return []
-    spans: list[_LinkSpan] = []
+    spans: list[_InlineInfo] = []
     position = 0
-    next_close = -1
-    have_next_close = False
+    next_close = 0
     while True:
         marker = text.find("](", position)
         if marker < 0:
@@ -628,15 +559,10 @@ def _allowed_markdown_link_spans(text: str, allowed_urls: set[str]) -> list[_Lin
             destination_start += 1
         if destination_start < len(text) and text[destination_start] == "<":
             search_start = destination_start + 1
-            if not have_next_close:
-                next_close = text.find(">", search_start)
-                have_next_close = True
-                scanned_end = next_close if next_close >= 0 else len(text)
-                _PARSE_STATS["markdown_angle_scan_chars"] += max(0, scanned_end - search_start)
-            elif next_close >= 0 and next_close < search_start:
+            if next_close == 0 or (next_close >= 0 and next_close < search_start):
                 next_close = text.find(">", search_start)
                 scanned_end = next_close if next_close >= 0 else len(text)
-                _PARSE_STATS["markdown_angle_scan_chars"] += max(0, scanned_end - search_start)
+                _PARSE_STATS["markdown_angle_scan_chars"] += scanned_end - search_start
             destination_end = next_close
             if destination_end < 0:
                 position = marker + 2
@@ -654,7 +580,7 @@ def _allowed_markdown_link_spans(text: str, allowed_urls: set[str]) -> list[_Lin
             destination = text[destination_start:destination_end]
             span_end = destination_end
         if destination in allowed_urls:
-            spans.append(_LinkSpan(start=marker, end=span_end, kind="trusted_link"))
+            spans.append(_InlineInfo(start=marker, end=span_end, kind="trusted_link"))
             position = span_end
         else:
             position = marker + 2
@@ -758,9 +684,8 @@ def _close_open_fence(text: str, available: int) -> str:
     return f"{shorter}\n{shorter_marker}"
 
 
-def _truncate_to_limit(text: str, limit: int, original_length: int | None = None) -> str:
-    """Truncate text to ``limit`` characters with the visible Discord notice."""
-    notice = truncation_notice(len(text) if original_length is None else original_length)
+def _truncate_to_limit(text: str, limit: int, notice: str) -> str:
+    """Truncate text to ``limit`` characters with the caller's notice."""
     available = limit - len(notice)
     if available <= 0:
         return text[:limit]
@@ -795,18 +720,13 @@ def _cap_delivery_work(message: str, logger: Any) -> str:
         return message
     notice = _trailing_truncation_notice(message)
     if notice is not None:
-        available = maximum_length - len(notice)
-        if available <= 0:
-            return message[:maximum_length]
-        if len(message) <= available:
-            return message
-        return f"{_close_open_fence(message, available)}{notice}"
+        return _truncate_to_limit(message, maximum_length, notice)
     logger.error(
         "Message split reached chunk cap (%d) for message length %d",
         MAX_SPLIT_CHUNKS,
         len(message),
     )
-    return _truncate_to_limit(message, maximum_length, len(message))
+    return _truncate_to_limit(message, maximum_length, truncation_notice(len(message)))
 
 
 def _split_message_chunks(
@@ -844,15 +764,8 @@ def _split_message_chunks(
                     max_chunks,
                     len(message),
                 )
-                chunks.append(_truncate_to_limit(remaining, limit, len(message)))
-            else:
-                available = limit - len(notice)
-                if available <= 0:
-                    chunks.append(remaining[:limit])
-                elif len(remaining) <= available:
-                    chunks.append(remaining)
-                else:
-                    chunks.append(f"{_close_open_fence(remaining, available)}{notice}")
+                notice = truncation_notice(len(message))
+            chunks.append(_truncate_to_limit(remaining, limit, notice))
             return chunks
 
         safe_target = max(1, limit - MESSAGE_BUFFER)
@@ -881,7 +794,7 @@ def _split_message_chunks(
                 limit,
             )
             remaining = cursor.prefix + message[cursor.start :]
-            chunks.append(_truncate_to_limit(remaining, limit, len(message)))
+            chunks.append(_truncate_to_limit(remaining, limit, truncation_notice(len(message))))
             return chunks
 
         chunks.append(before_split)
@@ -1055,7 +968,7 @@ async def _send_embed_continuations(  # noqa: PLR0913, PLR0917
     citations: dict[str, str],
     original_message: discord.Message | None,
     sent_messages: int,
-    original_length: int | None = None,
+    original_length: int,
 ) -> None:
     """Send the continuation embeds and text for an already-delivered head.
 
@@ -1063,7 +976,6 @@ async def _send_embed_continuations(  # noqa: PLR0913, PLR0917
     """
     logger = deps["logger"]
     remaining = message
-    full_length = len(message) if original_length is None else original_length
 
     while True:
         head_text, after_split = _split_embed_head(remaining, citations)
@@ -1086,7 +998,7 @@ async def _send_embed_continuations(  # noqa: PLR0913, PLR0917
             )
             await _deliver(
                 channel,
-                _truncate_to_limit(remaining, MESSAGE_LIMIT, full_length),
+                _truncate_to_limit(remaining, MESSAGE_LIMIT, truncation_notice(original_length)),
                 original_message=original_message,
             )
             return
@@ -1251,7 +1163,7 @@ async def send_formatted_message(  # noqa: PLR0913, PLR0917
     if truncated:
         message = append_truncation_notice(message)
 
-    if embed_data and "embed" in embed_data:
+    if has_embed:
         embed = embed_data["embed"]
         clean_text = embed_data.get("clean_text", message)
         if truncated:
@@ -1345,18 +1257,7 @@ def find_optimal_split_point(message: str, target_index: int) -> int:
     return target_index
 
 
-@dataclass(frozen=True)
-class _FenceSpan:
-    """One protected fenced code block, including its opening and closing lines."""
-
-    start: int
-    content_start: int
-    end: int
-    marker: str
-    language: str
-
-
-def _make_fence_span(text: str, start: int, marker: str, end: int) -> _FenceSpan:
+def _make_fence_span(text: str, start: int, marker: str, end: int) -> _CodeRegion:
     """Build a split-time fence span and extend its end through a newline."""
     cursor = end
     while cursor < len(text) and text[cursor] in " \t":
@@ -1377,16 +1278,17 @@ def _make_fence_span(text: str, start: int, marker: str, end: int) -> _FenceSpan
     else:
         language_end = newline
     language = text[marker_end:language_end].strip()
-    return _FenceSpan(
+    return _CodeRegion(
         start=start,
-        content_start=content_start,
         end=end,
+        kind="fence",
+        content_start=content_start,
         marker=marker,
         language=language,
     )
 
 
-def _discord_fence_spans(text: str) -> list[_FenceSpan]:
+def _discord_fence_spans(text: str) -> list[_CodeRegion]:
     """Pair backtick runs the way Discord does, for chunk boundaries only.
 
     The sanitiser never uses these spans. Discord opens and closes a code
@@ -1420,7 +1322,7 @@ def _discord_fence_spans(text: str) -> list[_FenceSpan]:
             pending_order.pop()
 
     pairs.sort(key=lambda pair: (pair[0], -pair[1]))
-    spans: list[_FenceSpan] = []
+    spans: list[_CodeRegion] = []
     last_end = -1
     for start, end in pairs:
         if start < last_end:
@@ -1435,43 +1337,10 @@ def _discord_fence_spans(text: str) -> list[_FenceSpan]:
 
 def _has_fence_pair_candidate(text: str) -> bool:
     """Return True when at least two backtick runs of length three exist."""
-    runs = 0
-    position = text.find("```")
-    while position >= 0:
-        runs += 1
-        if runs >= _CLOSING_DELIMITER_COUNT:
-            return True
-        while position < len(text) and text[position] == "`":
-            position += 1
-        position = text.find("```", position)
-    return False
-
-
-def _fence_spans(text: str) -> list[_FenceSpan]:
-    """Return fenced spans for split placement.
-
-    The shared code-region filter supplies protected fences from the block
-    grammar; inline code spans do not affect a split. When no fence is
-    protected, a Discord-style pairing keeps the historical chunk boundaries
-    for blocks CommonMark does not recognise. Those extra spans never
-    suppress sanitisation.
-    """
-    if not _has_fence_pair_candidate(text):
-        return []
-    protected = [
-        _FenceSpan(
-            start=region.start,
-            content_start=region.content_start,
-            end=region.end,
-            marker=region.marker,
-            language=region.language,
-        )
-        for region in _filtered_code_regions(_parse_markdown(text, include_inline=False))
-        if region.kind == "fence"
-    ]
-    if protected:
-        return protected
-    return _discord_fence_spans(text)
+    return (
+        sum(end - start >= len("```") for start, end in _backtick_runs(text))
+        >= _CLOSING_DELIMITER_COUNT
+    )
 
 
 def _open_fence_marker(text: str) -> str | None:
@@ -1500,9 +1369,8 @@ def _snap_citation_marker(message: str, split_index: int) -> int:
 class _FencePlan:
     """Fence spans and their starts, computed once for one delivery."""
 
-    spans: tuple[_FenceSpan, ...] = ()
+    spans: tuple[_CodeRegion, ...] = ()
     starts: tuple[int, ...] = ()
-    fence_free: bool = True
 
 
 @dataclass(frozen=True)
@@ -1514,15 +1382,23 @@ class _SplitCursor:
 
 
 def _build_fence_plan(text: str) -> _FencePlan:
-    """Return the split fence spans for one text without reparsing a tail."""
+    """Return the split fence spans for one text without reparsing a tail.
+
+    The shared code-region filter supplies protected fences from the block
+    grammar; inline code spans do not affect a split. When no fence is
+    protected, a Discord-style pairing keeps the historical chunk boundaries
+    for blocks CommonMark does not recognise. Those extra spans never
+    suppress sanitisation.
+    """
     if not _has_fence_pair_candidate(text):
         return _FencePlan()
-    spans = tuple(_fence_spans(text))
-    return _FencePlan(
-        spans=spans,
-        starts=tuple(span.start for span in spans),
-        fence_free=False,
+    protected = tuple(
+        region
+        for region in _filtered_code_regions(_parse_markdown(text, include_inline=False))
+        if region.kind == "fence"
     )
+    spans = protected or tuple(_discord_fence_spans(text))
+    return _FencePlan(spans=spans, starts=tuple(span.start for span in spans))
 
 
 def _virtual_slice(
@@ -1638,16 +1514,13 @@ def _split_window(
     preferred: int | None,
 ) -> tuple[str, _SplitCursor]:
     """Split the logical chunk at ``cursor`` using the planned fence spans."""
-    total_length = len(message)
-    virtual_length = len(cursor.prefix) + total_length - cursor.start
-    if virtual_length <= limit:
-        return cursor.prefix + message[cursor.start :], _SplitCursor(total_length, "")
+    virtual_length = len(cursor.prefix) + len(message) - cursor.start
 
     if preferred is None:
         preferred = max(1, limit - MESSAGE_BUFFER)
     preferred = min(max(1, preferred), limit, virtual_length - 1)
 
-    fence = None if plan.fence_free else _virtual_fence_at(plan, cursor, preferred)
+    fence = _virtual_fence_at(plan, cursor, preferred)
     if fence is None:
         return _split_at(message, cursor, preferred)
 
@@ -1678,8 +1551,6 @@ def split_fence_aware(
     message: str,
     limit: int,
     preferred: int | None = None,
-    *,
-    fence_free: bool = False,
 ) -> tuple[str, str]:
     """Split a message at a fence-safe boundary no later than ``limit``.
 
@@ -1695,8 +1566,6 @@ def split_fence_aware(
         limit: Maximum length of the returned head.
         preferred: Preferred raw split index; defaults to the natural boundary
             just before ``limit``.
-        fence_free: Set when the whole message has fewer than two backtick
-            runs of fence length, so no suffix can contain a fence.
 
     Returns:
         The head and tail; the concatenation of both contains every line of
@@ -1705,7 +1574,7 @@ def split_fence_aware(
     if len(message) <= limit:
         return message, ""
 
-    plan = _FencePlan() if fence_free else _build_fence_plan(message)
+    plan = _build_fence_plan(message)
     head, next_cursor = _split_window(message, plan, _SplitCursor(), limit, preferred)
     return head, next_cursor.prefix + message[next_cursor.start :]
 
@@ -1769,19 +1638,16 @@ def _is_escaped(text: str, position: int) -> bool:
 
 def is_inside_rendered_code(text: str, position: int) -> bool:
     """Return True when ``position`` falls inside code Discord renders."""
-    return any(
-        start <= position < end
-        for start, end in ((r.start, r.end) for r in protected_code_regions(text))
-    )
+    return any(region.start <= position < region.end for region in protected_code_regions(text))
 
 
 def _links_outside_regions(
     regions: list[_CodeRegion],
-    links: list[_LinkSpan],
-) -> list[_LinkSpan]:
+    links: list[_InlineInfo],
+) -> list[_InlineInfo]:
     """Drop links that fall inside a protected region and sort the rest."""
     region_starts = [region.start for region in regions]
-    filtered: list[_LinkSpan] = []
+    filtered: list[_InlineInfo] = []
     for link in links:
         index = bisect_left(region_starts, link.start)
         if index > 0:
@@ -1793,7 +1659,7 @@ def _links_outside_regions(
     return filtered
 
 
-def _link_output(text: str, link: _LinkSpan, render: Any, depth: int) -> str:
+def _link_output(text: str, link: _InlineInfo, render: Any, depth: int) -> str:
     """Return the sanitised replacement for one parser-reported link span."""
     if link.allowed or link.kind in {"bare", "trusted_link"}:
         return text[link.start : link.end]
@@ -1804,57 +1670,15 @@ def _link_output(text: str, link: _LinkSpan, render: Any, depth: int) -> str:
     return render(link.label_start, link.label_end, depth + 1)
 
 
-@dataclass(frozen=True)
-class _RenderIndex:
-    """Sorted spans and their start offsets for one render pass."""
-
-    regions: list[_CodeRegion]
-    region_starts: list[int]
-    links: list[_LinkSpan]
-    link_starts: list[int]
-
-
-def _next_event(
-    position: int,
-    end: int,
-    index: _RenderIndex,
-) -> tuple[int, int, int | None, bool]:
-    """Return the next region or link boundary at or after ``position``."""
-    region_index = bisect_left(index.region_starts, position)
-    while region_index < len(index.regions) and index.regions[region_index].start < position:
-        region_index += 1
-    link_index = bisect_left(index.link_starts, position)
-    while link_index < len(index.links) and index.links[link_index].start < position:
-        link_index += 1
-    next_region = (
-        index.regions[region_index].start
-        if region_index < len(index.regions) and index.regions[region_index].start < end
-        else None
-    )
-    next_link = (
-        index.links[link_index].start
-        if link_index < len(index.links) and index.links[link_index].start < end
-        else None
-    )
-    if next_link is not None and (next_region is None or next_link <= next_region):
-        return region_index, link_index, next_link, True
-    return region_index, link_index, next_region, False
-
-
 def _render_sanitized(
     text: str,
     regions: list[_CodeRegion],
-    links: list[_LinkSpan],
+    links: list[_InlineInfo],
 ) -> str:
     """Rewrite parser spans and apply the catch-all passes outside code."""
     region_starts = [region.start for region in regions]
     filtered_links = _links_outside_regions(regions, links)
-    index = _RenderIndex(
-        regions=regions,
-        region_starts=region_starts,
-        links=filtered_links,
-        link_starts=[link.start for link in filtered_links],
-    )
+    link_starts = [link.start for link in filtered_links]
 
     def render(start: int, end: int, depth: int = 0) -> str:
         if depth >= _MAX_INLINE_RENDER_DEPTH:
@@ -1870,11 +1694,19 @@ def _render_sanitized(
                     pieces.append(text[position:stop])
                     position = stop
                     continue
-            region_index, link_index, next_start, is_link = _next_event(
-                position,
-                end,
-                index,
+            link_index = bisect_left(link_starts, position)
+            next_region = (
+                regions[region_index].start
+                if region_index < len(regions) and regions[region_index].start < end
+                else None
             )
+            next_link = (
+                filtered_links[link_index].start
+                if link_index < len(filtered_links) and filtered_links[link_index].start < end
+                else None
+            )
+            is_link = next_link is not None and (next_region is None or next_link <= next_region)
+            next_start = next_link if is_link else next_region
             if next_start is None:
                 pieces.append(_neutralize_plain(text[position:end]))
                 break
