@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -14,7 +15,8 @@ from src.config import (
     ConfigFileError,
     load_config,
 )
-from src.openai_processing import _build_openai_api_params
+from src.models import OpenAIConfig
+from src.providers.openai_chat import ChatCompletionsProvider
 
 
 def _write_config(tmp_path: Path, contents: str) -> Path:
@@ -150,14 +152,17 @@ def test_blank_reasoning_effort_in_file_omits_the_parameter(tmp_path):
     config = load_config(str(config_path))
 
     assert config["REASONING_EFFORT"] == ""
-    params = _build_openai_api_params(
-        "model",
-        "system",
-        "hello",
-        1024,
-        reasoning_effort=config["REASONING_EFFORT"],
+    provider = ChatCompletionsProvider(
+        SimpleNamespace(base_url="", api_key=""),
+        OpenAIConfig(
+            model="model",
+            system_message="system",
+            output_tokens=1024,
+            reasoning_effort=config["REASONING_EFFORT"],
+        ),
     )
-    assert "reasoning_effort" not in params
+    request = provider.build_request("system", "hello", None, 1024)
+    assert "reasoning_effort" not in provider._api_params(request)
 
 
 def test_blank_provider_key_still_disables_the_provider(tmp_path):

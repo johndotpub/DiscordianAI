@@ -6,10 +6,8 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from src.models import AIRequest, PerplexityConfig
-from src.perplexity_processing import (
-    extract_citations_from_response,
-    process_perplexity_message,
-)
+from src.perplexity_processing import process_perplexity_message
+from src.providers.perplexity import extract_citations_from_response
 
 URL_ONE = "https://search.example/one"
 URL_TWO = "https://search.example/two"

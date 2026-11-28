@@ -5,7 +5,7 @@ the bounded client-side web-tool loop, and response parsing. The public
 processing function remains the cache and lifecycle wrapper around it.
 """
 
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Sequence
 import json
 import logging
 from typing import Any
@@ -29,7 +29,7 @@ from src.message_builder import (
     resolve_completion_budget,
 )
 from src.models import OpenAIConfig
-from src.web_tools import WEB_TOOLS, should_offer_web_tools
+from src.web_tools import WEB_TOOLS, call_web_tool, should_offer_web_tools
 
 from .base import (
     CompletionRequest,
@@ -47,21 +47,18 @@ MAX_TOOL_OUTPUT_TOKENS = 12000
 _TOOL_CALL_LIMIT_RESULT = '{"error":"tool-call limit reached"}'
 _TOOL_BUDGET_REACHED_RESULT = '{"error":"tool-output budget reached"}'
 _DEFAULT_PROBE_TIMEOUT = 10.0
-
-ToolExecutor = Callable[..., Awaitable[str]]
-
-_object_field = object_field
+_WEB_TOOL_BAD_ARGUMENTS = '{"error":"bad arguments"}'
 
 
 def _tool_call_payload(tool_call: Any) -> dict[str, Any]:
     """Convert an SDK tool call into a chat-completions message payload."""
-    function = _object_field(tool_call, "function")
+    function = object_field(tool_call, "function")
     return {
-        "id": _object_field(tool_call, "id", ""),
-        "type": _object_field(tool_call, "type", "function") or "function",
+        "id": object_field(tool_call, "id", ""),
+        "type": object_field(tool_call, "type", "function") or "function",
         "function": {
-            "name": _object_field(function, "name", ""),
-            "arguments": _object_field(function, "arguments", "{}") or "{}",
+            "name": object_field(function, "name", ""),
+            "arguments": object_field(function, "arguments", "{}") or "{}",
         },
     }
 
@@ -73,6 +70,37 @@ def _tool_result_ok(result: str) -> bool:
     except (TypeError, ValueError):
         return True
     return not (isinstance(payload, dict) and "error" in payload)
+
+
+async def _execute_web_tool_call(
+    call: dict[str, Any],
+    *,
+    api_key: str,
+    base_url: str,
+    logger: Any,
+) -> str:
+    """Run one model-requested tool call and return the content for the model."""
+    function = call.get("function", {})
+    name = str(function.get("name") or "")
+    arguments = function.get("arguments") or "{}"
+    if not isinstance(arguments, str):
+        arguments = json.dumps(arguments)
+    logger.debug("web_tool=%s arguments_bytes=%d", name, len(arguments))
+
+    try:
+        json.loads(arguments)
+    except (TypeError, ValueError):
+        logger.info("web_tool=%s ok=false", name)
+        return _WEB_TOOL_BAD_ARGUMENTS
+
+    result = await call_web_tool(
+        name,
+        arguments,
+        api_key=api_key,
+        base_url=base_url,
+    )
+    logger.info("web_tool=%s ok=%s", name, "true" if _tool_result_ok(result) else "false")
+    return result
 
 
 def _provider_family(base_url: str) -> str:
@@ -149,40 +177,6 @@ def _api_params_for(
     return params
 
 
-def _build_openai_api_params(  # noqa: PLR0913 - mirrors _completion_request's options
-    model: str,
-    system: str,
-    user_msg: str,
-    tokens: int,
-    history: list[dict] | None = None,
-    *,
-    input_tokens: int = DEFAULT_INPUT_TOKENS,
-    output_tokens: int | None = None,
-    context_window: int = DEFAULT_CONTEXT_WINDOW,
-    reasoning_effort: str | None = DEFAULT_REASONING_EFFORT,
-    base_url: str = "",
-    logger=None,
-    images: Sequence[ImagePayload] | None = None,
-    vision_token_estimate: int = DEFAULT_VISION_TOKEN_ESTIMATE,
-) -> dict:
-    """Prepare OpenAI-compatible chat-completion parameters."""
-    request = _completion_request(
-        model,
-        system,
-        user_msg,
-        tokens,
-        history,
-        input_tokens=input_tokens,
-        output_tokens=output_tokens,
-        context_window=context_window,
-        reasoning_effort=reasoning_effort,
-        logger=logger,
-        images=images,
-        vision_token_estimate=vision_token_estimate,
-    )
-    return _api_params_for(request, base_url=base_url, supports_web_tools=False)
-
-
 class ChatCompletionsProvider:
     """Adapter for an ``AsyncOpenAI``-compatible chat-completions client.
 
@@ -190,9 +184,6 @@ class ChatCompletionsProvider:
         client: SDK client, or a test double exposing ``chat.completions.create``.
         config: OpenAI-compatible model and budget configuration.
         logger: Logger for request and tool-loop diagnostics.
-        tool_executor: Optional callable used to run one model-requested tool
-            call. Production passes the module-level executor so the existing
-            web-tool logging and monkeypatch seam stay intact.
         probe_timeout: Maximum seconds for one ``models.list`` probe.
     """
 
@@ -204,14 +195,12 @@ class ChatCompletionsProvider:
         config: OpenAIConfig | None = None,
         *,
         logger: logging.Logger | None = None,
-        tool_executor: ToolExecutor | None = None,
         probe_timeout: float = _DEFAULT_PROBE_TIMEOUT,
     ) -> None:
         """Store the provider client and its request policy."""
         self._client = client
         self._config = config or OpenAIConfig()
         self._logger = logger or logging.getLogger(__name__)
-        self._tool_executor = tool_executor
         self._probe_timeout = probe_timeout
         self._base_url = str(getattr(client, "base_url", ""))
         self._api_key = getattr(client, "api_key", "")
@@ -271,13 +260,8 @@ class ChatCompletionsProvider:
         )
 
     async def _execute_tool(self, call: dict[str, Any]) -> str:
-        """Run one tool call through the injected or legacy executor."""
-        executor = self._tool_executor
-        if executor is None:
-            from src.openai_processing import _execute_web_tool_call  # noqa: PLC0415
-
-            executor = _execute_web_tool_call
-        return await executor(
+        """Run one model-requested tool call."""
+        return await _execute_web_tool_call(
             call,
             api_key=self._api_key,
             base_url=self._base_url,
@@ -316,8 +300,6 @@ class ChatCompletionsProvider:
 
         self._logger.debug("Making OpenAI API call with %d messages", len(messages))
 
-        final_response = None
-        response = None
         for round_index in range(MAX_WEB_TOOL_ROUNDS):
             round_params = api_params
             if round_index == final_round and "tools" in api_params:
@@ -349,7 +331,6 @@ class ChatCompletionsProvider:
                 and bool(tool_calls)
             )
             if not wants_tools:
-                final_response = response
                 break
 
             calls = [_tool_call_payload(tool_call) for tool_call in tool_calls]
@@ -373,34 +354,14 @@ class ChatCompletionsProvider:
                         "content": result,
                     }
                 )
-        else:
-            final_response = response
 
-        if not (final_response and hasattr(final_response, "choices") and final_response.choices):
-            self._logger.error(
-                "OpenAI API returned invalid response structure: type=%s id=%s",
-                type(final_response).__name__,
-                getattr(final_response, "id", None),
-            )
-            msg = "OpenAI response contained no choices"
-            raise ValueError(msg)
-
-        choice = final_response.choices[0]
+        choice = response.choices[0]
         response_content = choice.message.content
         finish_reason = getattr(choice, "finish_reason", None)
-        if not response_content or not response_content.strip():
-            return ProviderResult(
-                text="",
-                citations={},
-                finish_reason=finish_reason,
-                raw=final_response,
-            )
-
         return ProviderResult(
-            text=response_content.strip(),
-            citations={},
+            text=response_content.strip() if response_content else "",
             finish_reason=finish_reason,
-            raw=final_response,
+            raw=response,
         )
 
     async def probe(self) -> ProbeResult:

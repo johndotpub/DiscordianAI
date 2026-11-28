@@ -5,6 +5,7 @@ and parses answer text plus citation metadata. Discord-specific formatting and
 embed construction stay in :mod:`src.perplexity_processing`.
 """
 
+import contextlib
 import logging
 import re
 from typing import Any
@@ -285,7 +286,7 @@ def _normalize_citation_text(text: str, citations: dict[str, str]) -> str:
 
     text = re.sub(r"\[(\d+)\]\((https?://[^)]+)\)", replace_markdown, text)
 
-    from src.perplexity_processing import (  # noqa: PLC0415 - shared compatibility seam
+    from src.perplexity_processing import (  # noqa: PLC0415 - shared formatting helper
         _clean_bare_urls_safely,
     )
 
@@ -333,9 +334,7 @@ def _completion_request(  # noqa: PLR0913 - one builder carries every request op
     effective value.
     """
     completion_tokens = tokens if output_tokens is None else output_tokens
-    prompt_budget = (
-        None if input_tokens is None else max(0, int(input_tokens) - FETCH_URL_SUFFIX_TOKENS)
-    )
+    prompt_budget = max(0, int(input_tokens) - FETCH_URL_SUFFIX_TOKENS)
     messages = build_messages(
         system,
         user_msg,
@@ -365,65 +364,21 @@ def _completion_request(  # noqa: PLR0913 - one builder carries every request op
         ),
         reasoning_effort=None,
         tools=tuple(WEB_TOOLS),
-        extra={"max_steps": DEFAULT_MAX_STEPS},
     )
 
 
-def _api_params(req: CompletionRequest, *, default_system: str = "") -> dict[str, Any]:
+def _api_params(req: CompletionRequest) -> dict[str, Any]:
     """Convert a normalised request into Agent API parameters."""
     messages = list(req.messages)
-    if messages and messages[0].get("role") == "system":
-        instructions = str(messages[0].get("content", ""))
-        input_messages = messages[1:]
-    else:
-        instructions = default_system
-        input_messages = messages
-
+    instructions = str(messages[0].get("content", ""))
     return {
         "model": req.model,
         "instructions": instructions,
-        "input": input_messages,
+        "input": messages[1:],
         "max_output_tokens": req.max_output_tokens,
-        "tools": list(req.tools) or WEB_TOOLS,
-        "extra_body": {"max_steps": int(req.extra.get("max_steps", DEFAULT_MAX_STEPS))},
+        "tools": list(req.tools),
+        "extra_body": {"max_steps": DEFAULT_MAX_STEPS},
     }
-
-
-def _build_api_params(  # noqa: PLR0913 - mirrors _completion_request's options
-    model: str,
-    system: str,
-    user_msg: str,
-    tokens: int,
-    history: list[dict] | None = None,
-    *,
-    input_tokens: int = DEFAULT_PERPLEXITY_INPUT_TOKENS,
-    output_tokens: int | None = None,
-    context_window: int = DEFAULT_PERPLEXITY_CONTEXT_WINDOW,
-    input_setting: str = "PERPLEXITY_INPUT_TOKENS",
-    context_setting: str = "PERPLEXITY_CONTEXT_WINDOW",
-    logger=None,
-) -> dict[str, Any]:
-    """Prepare Perplexity Agent API request parameters.
-
-    The system prompt travels as ``instructions`` and everything else travels
-    as ``input`` messages, matching the Agent API request shape. Web search and
-    URL fetching are always enabled because this path exists for live-data
-    questions.
-    """
-    request = _completion_request(
-        model,
-        system,
-        user_msg,
-        tokens,
-        history,
-        input_tokens=input_tokens,
-        output_tokens=output_tokens,
-        context_window=context_window,
-        input_setting=input_setting,
-        context_setting=context_setting,
-        logger=logger,
-    )
-    return _api_params(request, default_system=system)
 
 
 class AgentResponsesProvider:
@@ -483,7 +438,7 @@ class AgentResponsesProvider:
 
     def _api_params(self, req: CompletionRequest) -> dict[str, Any]:
         """Convert a normalised request into Agent API parameters."""
-        return _api_params(req, default_system=self._config.system_message)
+        return _api_params(req)
 
     async def complete(self, req: CompletionRequest) -> ProviderResult:
         """Return answer text and citations from one Agent API call."""
@@ -496,16 +451,9 @@ class AgentResponsesProvider:
         )
 
         finish_reason = _agent_finish_reason(response)
-        try:
+        text, citations = "", {}
+        with contextlib.suppress(ValueError):
             text, citations = _parse_agent_response(response)
-        except ValueError:
-            return ProviderResult(
-                text="",
-                citations={},
-                finish_reason=finish_reason,
-                raw=response,
-            )
-
         return ProviderResult(
             text=text,
             citations=citations,

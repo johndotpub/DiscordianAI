@@ -15,7 +15,29 @@ from src.config import (
 )
 from src.dependencies import BotDependencies
 from src.message_processor import _process_message_core
-from src.openai_processing import _build_openai_api_params
+from src.models import OpenAIConfig
+from src.providers.openai_chat import ChatCompletionsProvider
+
+
+def _chat_params(  # noqa: PLR0913 - mirrors the request builder under test
+    model: str,
+    system: str,
+    user_msg: str,
+    tokens: int,
+    *,
+    reasoning_effort: str,
+    base_url: str = "",
+) -> dict:
+    client = SimpleNamespace(base_url=base_url, api_key="")
+    config = OpenAIConfig(
+        model=model,
+        system_message=system,
+        output_tokens=tokens,
+        reasoning_effort=reasoning_effort,
+    )
+    provider = ChatCompletionsProvider(client, config)
+    request = provider.build_request(system, user_msg, None, tokens)
+    return provider._api_params(request)
 
 
 def test_default_api_url_is_ollama_cloud():
@@ -55,7 +77,7 @@ def test_empty_reasoning_effort_omits_the_parameter(monkeypatch):
     config = load_config()
 
     assert config["REASONING_EFFORT"] == ""
-    assert "reasoning_effort" not in _build_openai_api_params(
+    assert "reasoning_effort" not in _chat_params(
         "model",
         "system",
         "hello",
@@ -135,7 +157,7 @@ async def test_message_processor_forwards_reasoning_effort():
 
 
 def test_api_params_use_max_tokens_and_reasoning_effort():
-    params = _build_openai_api_params(
+    params = _chat_params(
         "deepseek-v4.1-flash:1017",
         "You are a helpful assistant.",
         "Hello",

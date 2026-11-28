@@ -8,11 +8,11 @@ import pytest
 
 from src.models import AIRequest, PerplexityConfig
 from src.perplexity_processing import (
-    extract_citations_from_response,
     format_citations_for_discord,
     process_perplexity_message,
     should_suppress_embeds,
 )
+from src.providers.perplexity import extract_citations_from_response
 from tests.helpers import (
     FakePerplexityClient,
     FakeResponse,

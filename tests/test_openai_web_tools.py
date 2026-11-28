@@ -58,7 +58,7 @@ async def test_tool_call_is_executed_and_final_answer_is_returned(make_request, 
     """A tool_calls response is completed with a tool message, then answered."""
     tool_result = '{"results":[{"title":"News","url":"https://example.com"}]}'
     tool = AsyncMock(return_value=tool_result)
-    monkeypatch.setattr("src.openai_processing.call_web_tool", tool)
+    monkeypatch.setattr("src.providers.openai_chat.call_web_tool", tool)
     logger = MagicMock()
     client = _ChatClient(
         "https://ollama.com/v1/",
@@ -94,7 +94,7 @@ async def test_tool_call_is_executed_and_final_answer_is_returned(make_request, 
 async def test_tool_failure_still_returns_the_model_answer(make_request, monkeypatch):
     """A failed tool is fed back to the model and does not fail the request."""
     monkeypatch.setattr(
-        "src.openai_processing.call_web_tool",
+        "src.providers.openai_chat.call_web_tool",
         AsyncMock(return_value='{"error":"ConnectError: boom","tool":"web_search"}'),
     )
     logger = MagicMock()
@@ -119,7 +119,7 @@ async def test_tool_failure_still_returns_the_model_answer(make_request, monkeyp
 async def test_bad_tool_arguments_are_fed_back_without_execution(make_request, monkeypatch):
     """Malformed model arguments become an error tool result."""
     tool = AsyncMock()
-    monkeypatch.setattr("src.openai_processing.call_web_tool", tool)
+    monkeypatch.setattr("src.providers.openai_chat.call_web_tool", tool)
     client = _ChatClient(
         "https://ollama.com/v1/",
         [
@@ -142,7 +142,7 @@ async def test_bad_tool_arguments_are_fed_back_without_execution(make_request, m
 async def test_tool_loop_stops_after_four_rounds(make_request, monkeypatch):
     """A model that keeps asking for tools cannot loop forever."""
     tool = AsyncMock(return_value='{"results":[]}')
-    monkeypatch.setattr("src.openai_processing.call_web_tool", tool)
+    monkeypatch.setattr("src.providers.openai_chat.call_web_tool", tool)
     client = _ChatClient(
         "https://ollama.com/v1/",
         [_response(finish_reason="tool_calls", tool_calls=[_tool_call()]) for _ in range(4)],
@@ -209,7 +209,7 @@ async def test_production_dependencies_honour_web_tools_false(config_dict, e2e_s
 async def test_final_tool_round_answers_without_tools(make_request, monkeypatch):
     """The fourth round is offered no tools and its answer is returned."""
     tool = AsyncMock(return_value='{"results":[]}')
-    monkeypatch.setattr("src.openai_processing.call_web_tool", tool)
+    monkeypatch.setattr("src.providers.openai_chat.call_web_tool", tool)
     client = _ChatClient(
         "https://ollama.com/v1/",
         [
@@ -233,7 +233,7 @@ async def test_final_tool_round_answers_without_tools(make_request, monkeypatch)
 async def test_tool_calls_per_round_are_capped(make_request, monkeypatch):
     """Extra tool calls in one round are answered without being executed."""
     tool = AsyncMock(return_value='{"results":[]}')
-    monkeypatch.setattr("src.openai_processing.call_web_tool", tool)
+    monkeypatch.setattr("src.providers.openai_chat.call_web_tool", tool)
     calls = [_tool_call(f"call-{index}") for index in range(5)]
     client = _ChatClient(
         "https://ollama.com/v1/",
@@ -260,7 +260,7 @@ async def test_tool_output_budget_feeds_back_a_short_result(make_request, monkey
     """A result over the output budget becomes a short budget notice."""
     oversized = '{"results":["' + "x" * 60000 + '"]}'
     tool = AsyncMock(return_value=oversized)
-    monkeypatch.setattr("src.openai_processing.call_web_tool", tool)
+    monkeypatch.setattr("src.providers.openai_chat.call_web_tool", tool)
     client = _ChatClient(
         "https://ollama.com/v1/",
         [

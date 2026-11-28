@@ -12,7 +12,8 @@ from src.connection_pool import versioned_perplexity_client
 from src.error_handling import ErrorType, classify_error
 from src.health_checks import APIHealthMonitor
 from src.models import AIRequest, PerplexityConfig
-from src.perplexity_processing import _parse_agent_response, process_perplexity_message
+from src.perplexity_processing import process_perplexity_message
+from src.providers.perplexity import _parse_agent_response
 from tests.helpers import sdk_status_error
 
 URL_ONE = "https://search.example/one"

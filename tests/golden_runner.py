@@ -16,11 +16,9 @@ import discord
 
 from src.discord_embeds import citation_embed_formatter
 from src.message_splitter import send_split_message, send_split_message_with_embed
-from src.perplexity_processing import (
-    _build_api_params,
-    _normalize_citation_text,
-    format_citations_for_discord,
-)
+from src.models import PerplexityConfig
+from src.perplexity_processing import format_citations_for_discord
+from src.providers.perplexity import AgentResponsesProvider, _normalize_citation_text
 from tests.golden_cases import (
     CASES_BY_SURFACE,
     SURFACE_API_PARAMS,
@@ -214,13 +212,18 @@ async def replay_case(case: dict[str, Any]) -> Replay:
             "field_count": len(embed.fields),
         }
     elif surface == SURFACE_API_PARAMS:
-        result = _build_api_params(
-            inputs["model"],
+        config = PerplexityConfig(
+            model=inputs["model"],
+            output_tokens=inputs["tokens"],
+        )
+        provider = AgentResponsesProvider(MagicMock(), config)
+        request = provider.build_request(
             inputs["system"],
             inputs["user_msg"],
+            inputs.get("history"),
             inputs["tokens"],
-            history=inputs.get("history"),
         )
+        result = provider._api_params(request)
     else:  # pragma: no cover - guarded by the fixed surface list
         msg = f"Unknown golden surface: {surface}"
         raise ValueError(msg)

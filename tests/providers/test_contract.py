@@ -287,19 +287,16 @@ async def test_agent_other_incomplete_reason_is_not_reported_as_length():
 
 
 @pytest.mark.asyncio
-async def test_chat_tool_loop_round_trip():
+async def test_chat_tool_loop_round_trip(monkeypatch):
     executor = AsyncMock(return_value='{"results":[]}')
+    monkeypatch.setattr("src.providers.openai_chat.call_web_tool", executor)
     client = FakeChatClient(
         [
             _chat_response("", finish_reason="tool_calls", tool_calls=[_tool_call()]),
             _chat_response("Final answer"),
         ]
     )
-    provider = ChatCompletionsProvider(
-        client,
-        _openai_config(),
-        tool_executor=executor,
-    )
+    provider = ChatCompletionsProvider(client, _openai_config())
 
     request = provider.build_request("System", "Question", [], 100)
     result = await provider.complete(request)
@@ -307,6 +304,7 @@ async def test_chat_tool_loop_round_trip():
     assert result.text == "Final answer"
     assert len(client.calls) == 2
     executor.assert_awaited_once()
+    assert executor.await_args.args == ("web_search", '{"query":"news"}')
     assert executor.await_args.kwargs["api_key"] == "key"
     assert executor.await_args.kwargs["base_url"] == "https://ollama.com/v1"
     sent_messages = client.calls[1]["messages"]
@@ -329,19 +327,16 @@ async def test_chat_tool_loop_round_trip():
 
 
 @pytest.mark.asyncio
-async def test_chat_tool_loop_stops_at_the_round_cap():
+async def test_chat_tool_loop_stops_at_the_round_cap(monkeypatch):
     executor = AsyncMock(return_value='{"results":[]}')
+    monkeypatch.setattr("src.providers.openai_chat.call_web_tool", executor)
     client = FakeChatClient(
         [
             _chat_response("", finish_reason="tool_calls", tool_calls=[_tool_call()])
             for _ in range(4)
         ]
     )
-    provider = ChatCompletionsProvider(
-        client,
-        _openai_config(),
-        tool_executor=executor,
-    )
+    provider = ChatCompletionsProvider(client, _openai_config())
 
     request = provider.build_request("System", "Question", [], 100)
     result = await provider.complete(request)

@@ -69,8 +69,6 @@ class CompletionRequest:
         max_output_tokens: Output-token cap already resolved for this request.
         reasoning_effort: Optional reasoning-effort hint; ``None`` omits it.
         tools: Provider-specific tool schemas to offer, if any.
-        extra: Adapter-specific request fields that are not part of the
-            common chat shape.
     """
 
     model: str
@@ -78,7 +76,6 @@ class CompletionRequest:
     max_output_tokens: int
     reasoning_effort: str | None
     tools: tuple[dict, ...] = ()
-    extra: Mapping[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)

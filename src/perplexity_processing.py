@@ -2,8 +2,8 @@
 
 The request shape, provider call, and citation extraction live in
 :class:`src.providers.perplexity.AgentResponsesProvider`. This module keeps the
-public processing function, cache policy, Discord formatting, and the
-compatibility exports used by callers and tests.
+public processing function, cache policy, Discord formatting, and the URL cleanup
+helper the adapter reuses while normalising citation text.
 """
 
 import hashlib
@@ -20,28 +20,7 @@ from .error_handling import ProviderCallError, classify_error, provider_error_su
 from .message_splitter import CitationMap, sanitize_model_output, should_suppress_embeds
 from .models import AIRequest, PerplexityConfig
 from .providers.base import AssistantText, ProviderResult, object_field
-from .providers.perplexity import (
-    FETCH_URL_INSTRUCTIONS,
-    WEB_TOOLS,
-    AgentResponsesProvider,
-    _build_api_params,
-    _normalize_citation_text,
-    _parse_agent_response,
-    extract_citations_from_response,
-)
-
-__all__ = [
-    "FETCH_URL_INSTRUCTIONS",
-    "LINK_THRESHOLD",
-    "WEB_TOOLS",
-    "_build_api_params",
-    "_clean_bare_urls_safely",
-    "_normalize_citation_text",
-    "_parse_agent_response",
-    "extract_citations_from_response",
-    "format_citations_for_discord",
-    "process_perplexity_message",
-]
+from .providers.perplexity import AgentResponsesProvider
 
 # Constants
 LINK_THRESHOLD = 2
@@ -204,10 +183,6 @@ async def _fetch_perplexity_response(
                 request.message,
                 conversation_summary,
                 config.output_tokens,
-                input_tokens=getattr(config, "input_tokens", None),
-                output_tokens=config.output_tokens,
-                context_window=getattr(config, "context_window", None),
-                logger=request.logger,
             )
             result = await provider.complete(completion_request)
             ctx.set_result(result.raw)
