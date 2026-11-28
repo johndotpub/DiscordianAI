@@ -20,23 +20,27 @@ def _load_module():
     return module
 
 
-def test_every_mutation_anchor_matches_the_current_source():
+@pytest.fixture(scope="module")
+def checker():
+    """Load the mutation checker once for the whole module."""
+    return _load_module()
+
+
+def test_every_mutation_anchor_matches_the_current_source(checker):
     """A stale snippet would report INVALID instead of testing the guard."""
-    module = _load_module()
     stale = []
 
-    for mutation in module.MUTATIONS:
+    for mutation in checker.MUTATIONS:
         source = (REPO_ROOT / mutation.path).read_text(encoding="utf-8")
-        _old, _new, occurrences = module._match_snippet(source, mutation.old, mutation.new)
+        _old, _new, occurrences = checker._match_snippet(source, mutation.old, mutation.new)
         if occurrences != 1:
             stale.append(f"{mutation.name}: {occurrences} matches in {mutation.path}")
 
     assert not stale, f"Stale mutation anchors: {stale}"
 
 
-def test_workspace_copy_excludes_vcs_caches_and_local_config(tmp_path):
+def test_workspace_copy_excludes_vcs_caches_and_local_config(checker, tmp_path):
     """Mutations must never touch the real checkout or copy local secrets."""
-    module = _load_module()
     source = tmp_path / "source"
     (source / "src").mkdir(parents=True)
     (source / "src" / "main.py").write_text("VALUE = 1\n", encoding="utf-8")
@@ -52,7 +56,7 @@ def test_workspace_copy_excludes_vcs_caches_and_local_config(tmp_path):
     (source / "bot.log-2026-10-30.gz").write_bytes(b"log")
 
     destination = tmp_path / "copy"
-    module._copy_workspace(source, destination)
+    checker._copy_workspace(source, destination)
 
     assert (destination / "src" / "main.py").is_file()
     assert (destination / "config.ini.example").is_file()
@@ -90,61 +94,40 @@ def _run_one(module, tmp_path, mutant_run):
     return module._run_selected(workspace, [mutation], 5.0, fake_runner)
 
 
-def test_a_failing_baseline_aborts_before_any_mutation(tmp_path):
+def test_a_failing_baseline_aborts_before_any_mutation(checker, tmp_path):
     """A broken unmutated copy must not make every mutant look killed."""
-    module = _load_module()
-    workspace, mutation = _sample_workspace(tmp_path, module)
+    workspace, mutation = _sample_workspace(tmp_path, checker)
     calls = []
 
     def fake_runner(_root, test_paths, _timeout):
         calls.append(list(test_paths))
-        return module.TestRun(1, "1 failed in 0.10s", "1 failed in 0.10s")
+        return checker.TestRun(1, "1 failed in 0.10s", "1 failed in 0.10s")
 
-    with pytest.raises(module.BaselineFailure, match="1 failed"):
-        module._run_selected(workspace, [mutation], 5.0, fake_runner)
+    with pytest.raises(checker.BaselineFailure, match="1 failed"):
+        checker._run_selected(workspace, [mutation], 5.0, fake_runner)
 
     assert calls == [["tests/test_sample.py"]]
     assert (workspace / "src" / "sample.py").read_text(encoding="utf-8") == "VALUE = 1\n"
 
 
-def test_exit_two_is_inconclusive_and_fails_the_check(tmp_path):
-    """A collection or internal error is not evidence that the mutant died."""
-    module = _load_module()
-
+@pytest.mark.parametrize(
+    "case",
+    [
+        (2, "pytest interrupted", "INCONCLUSIVE", 1, "pytest exit 2"),
+        (1, "1 failed, 0 passed in 0.10s", "KILLED", 0, "1 failed"),
+        (0, "1 passed in 0.10s", "SURVIVED", 1, "1 passed"),
+    ],
+    ids=["exit-two", "failed-test", "green"],
+)
+def test_mutant_outcome_maps_to_status_and_exit_code(checker, tmp_path, case):
+    """Only a failed test kills a mutant; every other exit stays inconclusive."""
+    returncode, detail, expected_status, expected_exit, needle = case
     results = _run_one(
-        module,
+        checker,
         tmp_path,
-        module.TestRun(2, "pytest interrupted", "pytest interrupted"),
+        checker.TestRun(returncode, detail, detail),
     )
 
-    assert results[0].status == "INCONCLUSIVE"
-    assert "2" in results[0].detail
-    assert module._failure_exit_code(results) == 1
-
-
-def test_exit_one_with_a_failed_test_is_killed(tmp_path):
-    """One failed test is the only passing evidence for a mutation."""
-    module = _load_module()
-
-    results = _run_one(
-        module,
-        tmp_path,
-        module.TestRun(1, "1 failed, 0 passed in 0.10s", "1 failed, 0 passed in 0.10s"),
-    )
-
-    assert results[0].status == "KILLED"
-    assert module._failure_exit_code(results) == 0
-
-
-def test_exit_zero_is_survived(tmp_path):
-    """A green mutant run means the tests did not catch the change."""
-    module = _load_module()
-
-    results = _run_one(
-        module,
-        tmp_path,
-        module.TestRun(0, "1 passed in 0.10s", "1 passed in 0.10s"),
-    )
-
-    assert results[0].status == "SURVIVED"
-    assert module._failure_exit_code(results) == 1
+    assert results[0].status == expected_status
+    assert needle in results[0].detail
+    assert checker._failure_exit_code(results) == expected_exit
