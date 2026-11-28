@@ -44,14 +44,6 @@ class DummyBot:
         self.run_calls.append((token, kwargs))
 
 
-class DummyTask(asyncio.Future):
-    def __init__(self):
-        super().__init__()
-
-    def cancel(self):
-        super().cancel()
-
-
 class DummyHealthMonitor:
     async def run_all_health_checks(self, _clients, _deps):
         return None
@@ -155,7 +147,7 @@ async def test_graceful_shutdown_closes_resources(base_deps):
     pool_manager = SimpleNamespace(close_all=AsyncMock())
     base_deps["connection_pool_manager"] = pool_manager
 
-    health_task = DummyTask()
+    health_task = asyncio.get_running_loop().create_future()
     base_deps["_health_task"] = health_task
 
     manager = DiscordBotManager(base_deps)
@@ -168,28 +160,20 @@ async def test_graceful_shutdown_closes_resources(base_deps):
 
 
 @pytest.mark.asyncio
-async def test_graceful_shutdown_closes_the_router_client(base_deps):
-    router = SimpleNamespace(aclose=AsyncMock())
-    base_deps["router"] = router
-    manager = DiscordBotManager(base_deps)
-
-    await manager.graceful_shutdown()
-
-    router.aclose.assert_awaited_once()
-
-
-@pytest.mark.asyncio
-async def test_disconnect_and_resume_handlers(base_deps, caplog):
+async def test_disconnect_and_resume_publish_the_gateway_state(base_deps, caplog):
+    """Health reads a real disconnect instead of discord.py's sticky readiness."""
     manager = DiscordBotManager(base_deps)
     manager.register_events()
 
     with caplog.at_level(logging.WARNING, logger="bot-manager-test"):
         await manager.bot.event_handlers["on_disconnect"]()
+    assert getattr(manager.bot, "discordian_gateway_connected", None) is False
     assert any("disconnected" in record.message.lower() for record in caplog.records)
 
     caplog.clear()
     with caplog.at_level(logging.INFO, logger="bot-manager-test"):
         await manager.bot.event_handlers["on_resumed"]()
+    assert getattr(manager.bot, "discordian_gateway_connected", None) is True
     assert any("resumed" in record.message.lower() for record in caplog.records)
 
 
@@ -266,31 +250,23 @@ def test_run_happy_path(base_deps):
     def mark_signals():
         ran.setdefault("signals", True)
 
-    def run_bot(token, **_kwargs):
-        ran.setdefault("token", token)
-
     manager.register_events = mark_registered
     manager.setup_signal_handlers = mark_signals
-    base_deps["bot"].run = run_bot
 
     manager.run()
 
-    assert ran == {"registered": True, "signals": True, "token": "token"}
-
-
-def test_run_disables_discord_default_logging(base_deps):
-    manager = DiscordBotManager(base_deps)
-    manager.register_events = lambda: None
-    manager.setup_signal_handlers = lambda: None
-
-    manager.run()
-
+    assert ran == {"registered": True, "signals": True}
     assert base_deps["bot"].run_calls == [("token", {"log_handler": None})]
 
 
-@pytest.mark.asyncio
-async def test_shutdown_with_unset_health_task_closes_everything_in_order(monkeypatch):
-    """A stop before on_ready must not crash into the hard-exit path."""
+def _ordered_shutdown_deps(
+    monkeypatch,
+    *,
+    logger_name: str,
+    pool_failure: bool = False,
+    health_server: bool = False,
+):
+    """Build dependencies that record each shutdown step in order."""
     order = []
 
     class OrderedBot(DummyBot):
@@ -303,6 +279,9 @@ async def test_shutdown_with_unset_health_task_closes_everything_in_order(monkey
 
     async def close_pools():
         order.append("pools")
+        if pool_failure:
+            message = "pool close failed"
+            raise RuntimeError(message)
 
     async def close_router():
         order.append("router")
@@ -311,15 +290,26 @@ async def test_shutdown_with_unset_health_task_closes_everything_in_order(monkey
         order.append("cached-routers")
 
     monkeypatch.setattr("src.smart_orchestrator.close_default_routers", close_cached_routers)
-    logger = logging.getLogger("bot-manager-shutdown-order")
+    logger = logging.getLogger(logger_name)
     logger.addHandler(logging.NullHandler())
     deps = BotDependencies(
         bot=OrderedBot(),
         logger=logger,
         config={},
-        health_server=SimpleNamespace(stop=stop_health_server),
+        health_server=SimpleNamespace(stop=stop_health_server) if health_server else None,
         connection_pool_manager=SimpleNamespace(close_all=close_pools),
         router=SimpleNamespace(aclose=close_router),
+    )
+    return order, deps
+
+
+@pytest.mark.asyncio
+async def test_shutdown_with_unset_health_task_closes_everything_in_order(monkeypatch):
+    """A stop before on_ready must not crash into the hard-exit path."""
+    order, deps = _ordered_shutdown_deps(
+        monkeypatch,
+        logger_name="bot-manager-shutdown-order",
+        health_server=True,
     )
     assert deps.get("_health_task") is None
 
@@ -346,36 +336,13 @@ async def test_shutdown_with_unset_health_task_closes_everything_in_order(monkey
 @pytest.mark.asyncio
 async def test_pool_close_failure_does_not_skip_later_closers(monkeypatch, caplog):
     """One failing pool close must not leak the router client or the gateway."""
-    order = []
-
-    class OrderedBot(DummyBot):
-        async def close(self):
-            order.append("discord")
-            await super().close()
-
-    async def failing_pools():
-        order.append("pools")
-        message = "pool close failed"
-        raise RuntimeError(message)
-
-    async def close_router():
-        order.append("router")
-
-    async def close_cached_routers():
-        order.append("cached-routers")
-
-    monkeypatch.setattr("src.smart_orchestrator.close_default_routers", close_cached_routers)
-    logger = logging.getLogger("bot-manager-pool-failure")
-    logger.addHandler(logging.NullHandler())
-    deps = BotDependencies(
-        bot=OrderedBot(),
-        logger=logger,
-        config={},
-        connection_pool_manager=SimpleNamespace(close_all=failing_pools),
-        router=SimpleNamespace(aclose=close_router),
+    order, deps = _ordered_shutdown_deps(
+        monkeypatch,
+        logger_name="bot-manager-pool-failure",
+        pool_failure=True,
     )
-
     manager = DiscordBotManager(deps)
+
     with caplog.at_level(logging.ERROR, logger="bot-manager-pool-failure"):
         await manager.graceful_shutdown()
 
@@ -383,36 +350,6 @@ async def test_pool_close_failure_does_not_skip_later_closers(monkeypatch, caplo
     assert any(
         "RuntimeError" in record.getMessage() for record in caplog.records
     ), "the pool close failure was not logged by exception class"
-
-
-@pytest.mark.asyncio
-async def test_graceful_shutdown_closes_discord_last(monkeypatch, base_deps):
-    """Provider pools, cached routers, and the router close before the gateway."""
-    order = []
-
-    class OrderedBot(DummyBot):
-        async def close(self):
-            order.append("discord")
-            await super().close()
-
-    async def close_pools():
-        order.append("pools")
-
-    async def close_router():
-        order.append("router")
-
-    async def close_cached_routers():
-        order.append("cached-routers")
-
-    monkeypatch.setattr("src.smart_orchestrator.close_default_routers", close_cached_routers)
-    base_deps["bot"] = OrderedBot()
-    base_deps["connection_pool_manager"] = SimpleNamespace(close_all=close_pools)
-    base_deps["router"] = SimpleNamespace(aclose=close_router)
-
-    manager = DiscordBotManager(base_deps)
-    await manager.graceful_shutdown()
-
-    assert order == ["pools", "router", "cached-routers", "discord"]
 
 
 @pytest.mark.asyncio
@@ -499,16 +436,3 @@ async def test_shutdown_guard_contains_errors_and_exits_zero(monkeypatch, base_d
 
     assert caught is None, f"shutdown guard let {caught!r} escape"
     assert exits == [0]
-
-
-@pytest.mark.asyncio
-async def test_disconnect_and_resume_publish_the_gateway_state(base_deps):
-    """Health reads a real disconnect instead of discord.py's sticky readiness."""
-    manager = DiscordBotManager(base_deps)
-    manager.register_events()
-
-    await manager.bot.event_handlers["on_disconnect"]()
-    assert getattr(manager.bot, "discordian_gateway_connected", None) is False
-
-    await manager.bot.event_handlers["on_resumed"]()
-    assert getattr(manager.bot, "discordian_gateway_connected", None) is True

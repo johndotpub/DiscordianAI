@@ -37,34 +37,26 @@ def test_percent_signs_are_read_literally(tmp_path):
     assert config["SYSTEM_MESSAGE"] == "I am 100% sure; no %% escaping needed."
 
 
-def test_duplicate_option_is_a_fatal_error_naming_the_file(tmp_path):
-    """A duplicated key stops startup instead of silently using defaults."""
-    config_path = _write_config(
-        tmp_path,
-        "[Discord]\nDISCORD_TOKEN=first\nDISCORD_TOKEN=second\n",
-    )
+@pytest.mark.parametrize(
+    ("contents", "detail"),
+    [
+        (
+            "[Discord]\nDISCORD_TOKEN=first\nDISCORD_TOKEN=second\n",
+            "DuplicateOptionError at line 3",
+        ),
+        ("[Discord\nDISCORD_TOKEN=abc\n", "MissingSectionHeaderError at line 1"),
+    ],
+    ids=["duplicate-option", "missing-section-header"],
+)
+def test_invalid_config_file_is_a_fatal_error_naming_the_file(tmp_path, contents, detail):
+    """A parser error stops startup instead of silently using defaults."""
+    config_path = _write_config(tmp_path, contents)
 
     with pytest.raises(ConfigFileError) as exc_info:
         load_config(str(config_path))
 
     message = str(exc_info.value)
-    assert message == (
-        f"Could not read configuration file {config_path}: DuplicateOptionError at line 3"
-    )
-    assert exc_info.value.__cause__ is None
-
-
-def test_malformed_file_is_a_fatal_error_naming_the_file(tmp_path):
-    """A missing section header cannot turn into a defaults-only startup."""
-    config_path = _write_config(tmp_path, "[Discord\nDISCORD_TOKEN=abc\n")
-
-    with pytest.raises(ConfigFileError) as exc_info:
-        load_config(str(config_path))
-
-    message = str(exc_info.value)
-    assert message == (
-        f"Could not read configuration file {config_path}: MissingSectionHeaderError at line 1"
-    )
+    assert message == f"Could not read configuration file {config_path}: {detail}"
     assert exc_info.value.__cause__ is None
 
 
@@ -117,6 +109,13 @@ def test_malformed_file_secret_is_absent_from_the_fatal_startup_log(monkeypatch,
     assert "line 1" in logged
 
 
+def _assert_blank_provider_settings_use_defaults(config):
+    assert config["OPENAI_API_URL"] == DEFAULT_OPENAI_API_URL
+    assert config["GPT_MODEL"] == DEFAULT_OPENAI_MODEL
+    assert config["PERPLEXITY_API_URL"] == DEFAULT_PERPLEXITY_API_URL
+    assert config["PERPLEXITY_MODEL"] == DEFAULT_PERPLEXITY_MODEL
+
+
 def test_blank_models_and_urls_use_the_documented_defaults(tmp_path):
     """An empty non-secret string is unset, not an empty provider setting."""
     config_path = _write_config(
@@ -128,12 +127,7 @@ def test_blank_models_and_urls_use_the_documented_defaults(tmp_path):
         "PERPLEXITY_MODEL=\n",
     )
 
-    config = load_config(str(config_path))
-
-    assert config["OPENAI_API_URL"] == DEFAULT_OPENAI_API_URL
-    assert config["GPT_MODEL"] == DEFAULT_OPENAI_MODEL
-    assert config["PERPLEXITY_API_URL"] == DEFAULT_PERPLEXITY_API_URL
-    assert config["PERPLEXITY_MODEL"] == DEFAULT_PERPLEXITY_MODEL
+    _assert_blank_provider_settings_use_defaults(load_config(str(config_path)))
 
 
 def test_blank_environment_urls_and_models_use_defaults(monkeypatch):
@@ -146,12 +140,7 @@ def test_blank_environment_urls_and_models_use_defaults(monkeypatch):
     ):
         monkeypatch.setenv(key, value)
 
-    config = load_config()
-
-    assert config["OPENAI_API_URL"] == DEFAULT_OPENAI_API_URL
-    assert config["GPT_MODEL"] == DEFAULT_OPENAI_MODEL
-    assert config["PERPLEXITY_API_URL"] == DEFAULT_PERPLEXITY_API_URL
-    assert config["PERPLEXITY_MODEL"] == DEFAULT_PERPLEXITY_MODEL
+    _assert_blank_provider_settings_use_defaults(load_config())
 
 
 def test_blank_reasoning_effort_in_file_omits_the_parameter(tmp_path):

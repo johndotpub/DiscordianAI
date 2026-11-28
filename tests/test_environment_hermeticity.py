@@ -7,16 +7,16 @@ import pytest
 from tests.helpers import config_env_keys
 
 PROVIDER_PREFIXES = ("OLLAMA_", "OPENAI_", "PERPLEXITY_", "ROUTER_")
-SEEDED_KEYS = ("GPT_MODEL", "WEB_TOOLS", "RATE_LIMIT", "HEALTH_PORT", "LOG_LEVEL")
 _SENTINEL = "sentinel-from-host-shell"
 
 
 @pytest.fixture
 def seeded_environment(monkeypatch):
-    """Seed config keys before the autouse scrub fixture runs."""
-    for key in SEEDED_KEYS:
+    """Seed every loader key before the autouse scrub fixture runs."""
+    keys = sorted(config_env_keys())
+    for key in keys:
         monkeypatch.setenv(key, _SENTINEL)
-    return SEEDED_KEYS
+    return keys
 
 
 def test_provider_and_router_variables_are_removed_before_each_test():
@@ -31,12 +31,7 @@ def test_provider_and_router_variables_are_removed_before_each_test():
 
 
 def test_seeded_config_keys_are_removed_before_each_test(seeded_environment):
-    """The shared scrub covers config keys outside the provider prefixes."""
+    """The shared scrub covers every key the config loader reads."""
     remaining = sorted(name for name in seeded_environment if name in os.environ)
 
     assert not remaining, f"host variables reached a test: {remaining}"
-
-
-def test_seeded_keys_are_read_by_the_config_loader():
-    """The sentinels exercise the config loader's own key set."""
-    assert set(SEEDED_KEYS) <= config_env_keys()

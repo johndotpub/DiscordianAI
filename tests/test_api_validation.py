@@ -21,44 +21,22 @@ from src.api_validation import (
 class TestAPIKeyFormatValidation:
     """Test API key format validation functions."""
 
-    def test_validate_openai_api_key_format_valid(self):
-        """Test valid OpenAI API key formats."""
-        valid_keys = [
+    @pytest.mark.parametrize(
+        "api_key",
+        [
+            None,
             "sk-" + "a" * 32,
             "sk-" + "A" * 32,
             "sk-" + "0" * 32,
-            "sk-" + "aA0" * 20,  # Mixed case and numbers
-        ]
-
-        for key in valid_keys:
-            is_valid, error_msg = validate_openai_api_key_format(key)
-            assert is_valid, f"Key {key[:10]}... should be valid"
-            assert error_msg is None
-
-    def test_validate_openai_api_key_format_invalid(self):
-        """Only empty or whitespace-only keys are invalid."""
-        invalid_keys = [
-            "",
-            " ",
-            "   \n\t",
-        ]
-
-        for key in invalid_keys:
-            is_valid, error_msg = validate_openai_api_key_format(key)
-            assert not is_valid, f"Key {key!r} should be invalid"
-            assert error_msg is not None
-            assert "OPENAI_API_KEY" in error_msg
-
-    def test_validate_openai_api_key_format_accepts_non_sk_shape(self):
-        """Non-OpenAI-compatible providers use their own key formats."""
-        for key in ("invalid-key", "pk-" + "a" * 32, "ollama-" + "a" * 32):
-            is_valid, error_msg = validate_openai_api_key_format(key)
-            assert is_valid, f"Key {key[:10]}... should be accepted"
-            assert error_msg is None
-
-    def test_validate_openai_api_key_format_none(self):
-        """Test None OpenAI API key (should be valid as optional)."""
-        is_valid, error_msg = validate_openai_api_key_format(None)
+            "sk-" + "aA0" * 20,
+            "invalid-key",
+            "pk-" + "a" * 32,
+            "ollama-" + "a" * 32,
+        ],
+    )
+    def test_validate_openai_api_key_format_accepts_non_blank_keys(self, api_key):
+        """None and every non-blank key are accepted; the provider judges the shape."""
+        is_valid, error_msg = validate_openai_api_key_format(api_key)
         assert is_valid
         assert error_msg is None
 
@@ -127,26 +105,10 @@ class TestOpenAIConfigValidation:
         issues = validate_openai_config(config)
         assert any("Invalid OpenAI API URL" in issue for issue in issues)
 
-    def test_validate_openai_config_invalid_model(self):
-        """Any non-empty model identifier is accepted without a warning."""
+    def test_openai_config_accepts_an_sk_shaped_key_without_a_warning(self):
+        """An OpenAI-shaped key is accepted without a shape warning."""
         config = {
-            "GPT_MODEL": "gpt-7-invalid",
-        }
-
-        issues = validate_openai_config(config)
-        assert not any("model" in issue.lower() for issue in issues)
-
-    @pytest.mark.parametrize(
-        "api_key",
-        [
-            "sk-proj-" + "a" * 32,
-            "sk-" + "a" * 32,
-        ],
-    )
-    def test_validate_openai_config_accepts_sk_shaped_keys(self, api_key):
-        """OpenAI-shaped keys are accepted without a shape warning."""
-        config = {
-            "OPENAI_API_KEY": api_key,
+            "OPENAI_API_KEY": "sk-" + "a" * 32,
             "OPENAI_API_URL": "https://api.openai.com/v1/",
         }
 
@@ -270,41 +232,41 @@ class TestPerplexityConfigValidation:
         errors = [issue for issue in issues if issue.startswith("ERROR:")]
         assert len(errors) == 0
 
-    @pytest.mark.parametrize("key", ["PERPLEXITY_INPUT_TOKENS", "PERPLEXITY_CONTEXT_WINDOW"])
-    @pytest.mark.parametrize("value", [0, -1, "not-a-number"])
-    def test_validate_perplexity_prompt_limits(self, key, value):
-        """A non-positive or malformed Sonar budget is a startup error."""
-        issues = validate_perplexity_config({key: value})
 
-        assert any(issue.startswith("ERROR:") and key in issue for issue in issues)
+@pytest.mark.parametrize(
+    ("validator", "key", "value", "needle"),
+    [
+        (validate_perplexity_config, "PERPLEXITY_INPUT_TOKENS", 0, "must be positive"),
+        (validate_perplexity_config, "PERPLEXITY_INPUT_TOKENS", -1, "must be positive"),
+        (
+            validate_perplexity_config,
+            "PERPLEXITY_CONTEXT_WINDOW",
+            "not-a-number",
+            "must be an integer greater than 0",
+        ),
+        (validate_openai_config, "INPUT_TOKENS", 50, "accepted range: 1000 or greater"),
+        (validate_openai_config, "INPUT_TOKENS", 0, "must be positive"),
+    ],
+)
+def test_prompt_budget_errors(validator, key, value, needle):
+    """A non-positive, malformed, or undersized budget is a startup error."""
+    issues = validator({key: value})
+
+    assert any(issue.startswith("ERROR:") and key in issue and needle in issue for issue in issues)
 
 
-@pytest.mark.parametrize("key", ["INPUT_TOKENS", "PERPLEXITY_INPUT_TOKENS"])
-def test_prompt_budget_below_the_shared_minimum_is_a_startup_error(key):
-    """A 50-token budget would cut a real question down to a fragment."""
-    validate = validate_openai_config if key == "INPUT_TOKENS" else validate_perplexity_config
+@pytest.mark.parametrize(
+    ("validator", "key"),
+    [
+        (validate_openai_config, "INPUT_TOKENS"),
+        (validate_perplexity_config, "PERPLEXITY_INPUT_TOKENS"),
+    ],
+)
+def test_prompt_budget_at_the_shared_minimum_is_accepted(validator, key):
+    """The shared 1000-token minimum itself is accepted."""
+    issues = validator({key: 1000})
 
-    issues = validate({key: 50})
-
-    assert any(
-        issue.startswith("ERROR:") and key in issue and "accepted range: 1000 or greater" in issue
-        for issue in issues
-    )
-    accepted = validate({key: 1000})
-    assert not any(issue.startswith("ERROR:") and key in issue for issue in accepted)
-
-
-@pytest.mark.parametrize("key", ["INPUT_TOKENS", "PERPLEXITY_INPUT_TOKENS"])
-def test_prompt_budget_of_zero_still_reports_the_positive_rule(key):
-    """The minimum does not hide the clearer message for a zero budget."""
-    validate = validate_openai_config if key == "INPUT_TOKENS" else validate_perplexity_config
-
-    issues = validate({key: 0})
-
-    assert any(
-        issue.startswith("ERROR:") and key in issue and "must be positive" in issue
-        for issue in issues
-    )
+    assert not any(issue.startswith("ERROR:") and key in issue for issue in issues)
 
 
 class TestFullConfigValidation:

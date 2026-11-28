@@ -10,11 +10,9 @@ import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import httpx
 import openai
 import pytest
 
-from src.caching import request_deduplicator, response_cache
 from src.config import get_error_messages
 from src.error_handling import (
     CircuitBreaker,
@@ -74,12 +72,6 @@ def _perplexity_client(text: str) -> MagicMock:
     return client
 
 
-@pytest.fixture(autouse=True)
-def _reset_state():
-    response_cache.cache.clear()
-    request_deduplicator._pending_requests.clear()
-
-
 @pytest.mark.asyncio
 async def test_five_failures_open_breaker_and_sixth_fails_fast():
     breaker = get_circuit_breaker("openai")
@@ -136,40 +128,33 @@ async def test_retries_inside_one_logical_call_count_as_one_failure():
     assert breaker.state == "CLOSED"
 
 
+@pytest.mark.parametrize("provider", ["openai", "perplexity"])
 @pytest.mark.asyncio
-async def test_provider_call_counts_one_failure_after_an_internal_retry():
-    breaker = get_circuit_breaker("openai")
-    client = _failing_client()
+async def test_provider_call_counts_one_failure_after_an_internal_retry(provider):
+    """Each adapter wraps its whole retry sequence in one breaker call."""
+    breaker = get_circuit_breaker(provider)
 
     with patch("src.error_handling.asyncio.sleep", new=AsyncMock()):
-        result = await process_openai_message(
-            _request("one logical call with a retry"),
-            [],
-            client,
-            OpenAIConfig(),
-        )
+        if provider == "openai":
+            client = _failing_client()
+            result = await process_openai_message(
+                _request("one logical call with a retry"),
+                [],
+                client,
+                OpenAIConfig(),
+            )
+            await_count = client.chat.completions.create.await_count
+        else:
+            client = _failing_perplexity_client()
+            result = await process_perplexity_message(
+                _request("one logical perplexity call with a retry"),
+                client,
+                PerplexityConfig(),
+            )
+            await_count = client.responses.create.await_count
 
     assert result is None
-    assert client.chat.completions.create.await_count == 2
-    assert breaker.failure_count == 1
-    assert breaker.state == "CLOSED"
-
-
-@pytest.mark.asyncio
-async def test_perplexity_call_counts_one_failure_after_an_internal_retry():
-    """The Perplexity adapter wraps its retry sequence in one breaker call."""
-    breaker = get_circuit_breaker("perplexity")
-    client = _failing_perplexity_client()
-
-    with patch("src.error_handling.asyncio.sleep", new=AsyncMock()):
-        result = await process_perplexity_message(
-            _request("one logical perplexity call with a retry"),
-            client,
-            PerplexityConfig(),
-        )
-
-    assert result is None
-    assert client.responses.create.await_count == 2
+    assert await_count == 2
     assert breaker.failure_count == 1
     assert breaker.state == "CLOSED"
 
@@ -305,16 +290,11 @@ async def test_accessor_reports_per_provider_state():
 async def test_deterministic_client_errors_do_not_open_the_breaker():
     """Five 4xx answers must leave the provider healthy and admit later calls."""
     breaker = get_circuit_breaker("openai")
-    request = httpx.Request("POST", "https://api.example/v1/chat/completions")
-    response = httpx.Response(
+    bad_request = sdk_status_error(
+        openai.BadRequestError,
         400,
-        request=request,
-        json={"error": {"message": "invalid request", "type": "invalid_request_error"}},
-    )
-    bad_request = openai.BadRequestError(
-        "invalid request",
-        response=response,
-        body=response.json(),
+        message="invalid request",
+        body={"error": {"message": "invalid request", "type": "invalid_request_error"}},
     )
 
     async def rejected():
@@ -336,70 +316,52 @@ async def test_deterministic_client_errors_do_not_open_the_breaker():
 
 
 @pytest.mark.parametrize(
-    ("error_type", "status_code"),
+    ("error_type", "status_code", "body"),
     [
-        (openai.AuthenticationError, 401),
-        (openai.PermissionDeniedError, 403),
-        (openai.NotFoundError, 404),
+        (
+            openai.AuthenticationError,
+            401,
+            {"error": {"message": "request rejected", "type": "invalid_request_error"}},
+        ),
+        (
+            openai.PermissionDeniedError,
+            403,
+            {"error": {"message": "request rejected", "type": "invalid_request_error"}},
+        ),
+        (
+            openai.NotFoundError,
+            404,
+            {"error": {"message": "request rejected", "type": "invalid_request_error"}},
+        ),
+        (
+            openai.BadRequestError,
+            400,
+            {"error": {"message": "model is not supported", "type": "invalid_model"}},
+        ),
+        (
+            openai.BadRequestError,
+            400,
+            {"error": {"message": "model is not supported", "code": "model_not_found"}},
+        ),
     ],
+    ids=["401-auth", "403-permission", "404-not-found", "400-type", "400-code"],
 )
 @pytest.mark.asyncio
-async def test_configuration_errors_count_as_provider_failures(error_type, status_code):
+async def test_configuration_errors_count_as_provider_failures(error_type, status_code, body):
     """A revoked key or retired model must make the provider look unhealthy."""
     breaker = CircuitBreaker(failure_threshold=5)
-    request = httpx.Request("POST", "https://api.example/v1/chat/completions")
-    response = httpx.Response(
+    error = sdk_status_error(
+        error_type,
         status_code,
-        request=request,
-        json={"error": {"message": "request rejected", "type": "invalid_request_error"}},
+        message=body["error"]["message"],
+        body=body,
     )
-    error = error_type("request rejected", response=response, body=response.json())
 
     async def rejected():
         raise error
 
     for expected_failures in range(1, 6):
         with pytest.raises(error_type):
-            await breaker.call(rejected)
-        assert breaker.failure_count == expected_failures
-        assert breaker.last_success_time == 0.0
-
-    assert breaker.state == "OPEN"
-
-
-@pytest.mark.parametrize(
-    ("error_field", "error_value"),
-    [
-        ("type", "invalid_model"),
-        ("code", "model_not_found"),
-    ],
-)
-@pytest.mark.asyncio
-async def test_a_400_invalid_model_counts_as_a_provider_failure(error_field, error_value):
-    """A retired or unknown model fails every call, so /health must not stay green."""
-    breaker = CircuitBreaker(failure_threshold=5)
-    request = httpx.Request("POST", "https://api.perplexity.ai/v1/responses")
-    response = httpx.Response(
-        400,
-        request=request,
-        json={
-            "error": {
-                "message": "model is not supported",
-                error_field: error_value,
-            }
-        },
-    )
-    error = openai.BadRequestError(
-        "model is not supported",
-        response=response,
-        body=response.json(),
-    )
-
-    async def rejected():
-        raise error
-
-    for expected_failures in range(1, 6):
-        with pytest.raises(openai.BadRequestError):
             await breaker.call(rejected)
         assert breaker.failure_count == expected_failures
         assert breaker.last_success_time == 0.0
@@ -414,21 +376,15 @@ async def test_a_neutral_request_error_releases_a_half_open_probe():
     breaker.state = "OPEN"
     breaker.failure_count = 1
     breaker.last_failure_time = time.monotonic() - 61
-    request = httpx.Request("POST", "https://api.example/v1/chat/completions")
-    response = httpx.Response(
+    error = sdk_status_error(
+        openai.UnprocessableEntityError,
         422,
-        request=request,
-        json={"error": {"message": "invalid request", "type": "invalid_request_error"}},
+        message="invalid request",
+        body={"error": {"message": "invalid request", "type": "invalid_request_error"}},
     )
 
-    message = "invalid request"
-
     async def rejected():
-        raise openai.UnprocessableEntityError(
-            message,
-            response=response,
-            body=response.json(),
-        )
+        raise error
 
     with pytest.raises(openai.UnprocessableEntityError):
         await breaker.call(rejected)
