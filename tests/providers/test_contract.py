@@ -273,6 +273,31 @@ async def test_agent_other_incomplete_reason_is_not_reported_as_length():
 
 
 @pytest.mark.asyncio
+async def test_agent_unparsable_response_yields_empty_text_and_no_citations():
+    """A response without output_text is an empty answer, not an exception."""
+    response = {
+        "output": [
+            {"type": "search_results", "results": [{"id": 1, "url": URL_ONE}]},
+            {
+                "type": "message",
+                "role": "assistant",
+                "content": [{"type": "text", "text": "not output_text"}],
+            },
+        ]
+    }
+    client = FakeResponsesClient([response])
+    provider = AgentResponsesProvider(client, _perplexity_config())
+
+    request = provider.build_request("System prompt", "Current question", [], 100)
+    result = await provider.complete(request)
+
+    assert result.text == ""
+    assert dict(result.citations) == {}
+    assert result.finish_reason is None
+    assert result.raw is response
+
+
+@pytest.mark.asyncio
 async def test_chat_tool_loop_round_trip(monkeypatch):
     executor = AsyncMock(return_value='{"results":[]}')
     monkeypatch.setattr("src.providers.openai_chat.call_web_tool", executor)

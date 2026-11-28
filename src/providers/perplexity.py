@@ -5,7 +5,6 @@ and parses answer text plus citation metadata. Discord-specific formatting and
 embed construction stay in :mod:`src.perplexity_processing`.
 """
 
-import contextlib
 import logging
 import re
 from typing import Any
@@ -463,9 +462,10 @@ class AgentResponsesProvider:
         )
 
         finish_reason = _agent_finish_reason(response)
-        text, citations = "", {}
-        with contextlib.suppress(ValueError):
+        try:
             text, citations = _parse_agent_response(response)
+        except ValueError:
+            text, citations = "", {}
         return ProviderResult(
             text=text,
             citations=citations,
