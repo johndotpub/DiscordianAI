@@ -1,9 +1,11 @@
 """Single source for provider identity, client construction, and health wiring.
 
-Health checks, the breaker table, and the health server derive their provider
-names from :data:`PROVIDERS`, so adding a provider does not require editing
-three parallel literals. The adapter class sits on the same registry row, so a
-caller never repeats a provider-name branch to build one.
+The startup health check builds its provider specs from :data:`PROVIDERS`, and
+the health server takes its provider names from :func:`provider_names`, so
+adding a provider does not require editing parallel literals. The adapter class
+sits on the same registry row, so a caller never repeats a provider-name branch
+to build one. Breakers are not registry entries: ``get_circuit_breaker()`` in
+``src.error_handling`` creates each provider's breaker on first use.
 """
 
 from collections.abc import Mapping
