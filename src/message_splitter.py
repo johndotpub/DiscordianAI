@@ -1617,15 +1617,6 @@ def should_suppress_embeds(text: str, threshold: int = 2) -> bool:
     return count_links(text) >= threshold
 
 
-def _split_url_trailing_punctuation(url: str) -> tuple[str, str]:
-    """Separate punctuation that Discord should not treat as part of a URL."""
-    trailing = ""
-    while url and url[-1] in _URL_TRAILING_PUNCTUATION:
-        trailing = url[-1] + trailing
-        url = url[:-1]
-    return url, trailing
-
-
 def _is_escaped(text: str, position: int) -> bool:
     """Return True when a backslash escapes the character at ``position``."""
     backslashes = 0
