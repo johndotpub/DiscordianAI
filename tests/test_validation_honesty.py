@@ -48,7 +48,7 @@ def _run_main_with_config(config):
             "src.main.parse_arguments",
             return_value=SimpleNamespace(conf=None, folder=None),
         ),
-        patch("src.main.run_bot") as run_bot,
+        patch("src.bot.run_bot") as run_bot,
     ):
         try:
             main_module.main()

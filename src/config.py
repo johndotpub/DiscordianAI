@@ -352,7 +352,22 @@ def parse_arguments() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def load_config(config_file: str | None = None, base_folder: str | None = None) -> dict[str, Any]:
+def _log_color_is_explicit(config: configparser.ConfigParser) -> bool:
+    """Return whether the file or environment sets a recognised colour value."""
+    if config.has_option("Logging", "DISCORDIANAI_LOG_COLOR"):
+        file_value = config.get("Logging", "DISCORDIANAI_LOG_COLOR", fallback="")
+        if _parse_bool(file_value) is not None:
+            return True
+    env_value = os.environ.get("DISCORDIANAI_LOG_COLOR")
+    return env_value is not None and _parse_bool(env_value) is not None
+
+
+def load_config(
+    config_file: str | None = None,
+    base_folder: str | None = None,
+    *,
+    provenance: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Load configuration from a file (if provided), then environment variables.
 
     With a clear hierarchy.
@@ -360,6 +375,9 @@ def load_config(config_file: str | None = None, base_folder: str | None = None) 
     Args:
         config_file: Path to the configuration file. If None, only env vars and defaults are used.
         base_folder: Base folder to resolve relative paths like the config file and log file.
+        provenance: Optional mapping that receives whether the operator set the
+            log-colour key explicitly. The resolved configuration always carries
+            a value for the key, so this cannot be told from the returned dict.
 
     Returns:
         dict: Configuration dictionary with all settings.
@@ -411,6 +429,7 @@ def load_config(config_file: str | None = None, base_folder: str | None = None) 
 
     # 2. Override with environment variables
     _apply_env_overrides(config_data, logger)
+    log_color_explicit = _log_color_is_explicit(config)
     if os.environ.get("LOG_FILE", "").strip():
         log_file_explicit = True
 
@@ -429,6 +448,8 @@ def load_config(config_file: str | None = None, base_folder: str | None = None) 
 
     # Record which providers the operator explicitly selected before defaults
     # make every provider look configured.
+    if provenance is not None:
+        provenance["_LOG_COLOR_EXPLICIT"] = log_color_explicit
     config_data["_LOG_FILE_EXPLICIT"] = log_file_explicit
     config_data["_OPENAI_CONFIGURED"] = _provider_has_explicit_settings(
         config_data,

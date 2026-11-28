@@ -25,14 +25,15 @@ def _isolate_log_file_environment(monkeypatch):
 
 def _capture_startup(monkeypatch):
     """Point production logging at an in-memory stream and return it."""
+    from src.structured_logging import configure_structlog
+
     stream = StringIO()
-    configure = main_module.configure_structlog
 
     def capture_configure(**kwargs):
         kwargs["stream"] = stream
-        configure(**kwargs)
+        configure_structlog(**kwargs)
 
-    monkeypatch.setattr(main_module, "configure_structlog", capture_configure)
+    monkeypatch.setattr("src.structured_logging.configure_structlog", capture_configure)
     return stream
 
 

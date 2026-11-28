@@ -275,15 +275,11 @@ def _positive_limit_issues(
     except (TypeError, ValueError):
         return [f"ERROR: {key} must be an integer greater than 0 (got {value!r})."]
 
-    if parsed <= 0:
-        return [
-            f"ERROR: {key} must be positive; accepted range: 1 or greater (got {parsed}).",
-        ]
     if parsed < minimum:
         return [
             (
-                f"ERROR: {key} is {parsed}, below the minimum of {minimum}; "
-                f"accepted range: {minimum} or greater."
+                f"ERROR: {key} must be positive; accepted range: {minimum} or greater "
+                f"(got {parsed})."
             ),
         ]
     if warning_above is not None and parsed > warning_above:
@@ -455,14 +451,10 @@ def validate_conversation_lifecycle_config(config: dict) -> list[str]:
     """
     issues = []
     for key, effect in _CONVERSATION_LIMIT_EFFECTS.items():
-        value = config.get(key)
-        if value is None:
+        if config.get(key) is None:
             continue
-        try:
-            parsed = int(value)
-        except (TypeError, ValueError):
-            continue
-        if parsed <= 0:
+        parsed = _config_int(config, key, 0)
+        if parsed is not None and parsed <= 0:
             issues.append(f"WARNING: {key} is {parsed}; {effect}.")
     return issues
 
@@ -625,46 +617,18 @@ def validate_rate_limiting_config(config: dict) -> list[str]:
     Returns:
         List[str]: List of validation warnings/errors
     """
-    issues = []
+    issues = [
+        *_positive_limit_issues(config, "RATE_LIMIT"),
+        *_positive_limit_issues(config, "RATE_LIMIT_PER"),
+    ]
 
-    rate_limit = config.get("RATE_LIMIT")
-    rate_limit_per = config.get("RATE_LIMIT_PER")
-
-    parsed_rate_limit = None
-    if rate_limit is not None:
-        try:
-            parsed_rate_limit = int(rate_limit)
-        except (TypeError, ValueError):
-            issues.append(
-                f"ERROR: RATE_LIMIT must be an integer greater than 0 (got {rate_limit!r})."
-            )
-        else:
-            if parsed_rate_limit <= 0:
-                issues.append(
-                    "ERROR: RATE_LIMIT must be positive; accepted range: "
-                    f"1 or greater (got {parsed_rate_limit})."
-                )
-            elif parsed_rate_limit > MAX_RATE_LIMIT_THRESHOLD:
-                issues.append(
-                    f"WARNING: RATE_LIMIT very high ({parsed_rate_limit}). "
-                    "Consider lower value to prevent abuse."
-                )
-
-    parsed_rate_limit_per = None
-    if rate_limit_per is not None:
-        try:
-            parsed_rate_limit_per = int(rate_limit_per)
-        except (TypeError, ValueError):
-            issues.append(
-                "ERROR: RATE_LIMIT_PER must be an integer greater than 0 "
-                f"(got {rate_limit_per!r})."
-            )
-        else:
-            if parsed_rate_limit_per <= 0:
-                issues.append(
-                    "ERROR: RATE_LIMIT_PER must be positive; accepted range: "
-                    f"1 or greater (got {parsed_rate_limit_per})."
-                )
+    parsed_rate_limit = _config_int(config, "RATE_LIMIT", 0)
+    parsed_rate_limit_per = _config_int(config, "RATE_LIMIT_PER", 0)
+    if parsed_rate_limit is not None and parsed_rate_limit > MAX_RATE_LIMIT_THRESHOLD:
+        issues.append(
+            f"WARNING: RATE_LIMIT very high ({parsed_rate_limit}). "
+            "Consider lower value to prevent abuse."
+        )
 
     # Calculate requests per minute for context
     if (

@@ -213,7 +213,9 @@ def test_production_logging_uses_configured_log_colors(monkeypatch):
     from src import main
 
     captured = {}
-    monkeypatch.setattr(main, "configure_structlog", lambda **kwargs: captured.update(kwargs))
+    monkeypatch.setattr(
+        "src.structured_logging.configure_structlog", lambda **kwargs: captured.update(kwargs)
+    )
 
     main.setup_production_logging(
         {"LOG_LEVEL": "INFO", "DISCORDIANAI_LOG_COLOR": False},

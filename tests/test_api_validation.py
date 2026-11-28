@@ -287,7 +287,7 @@ def test_prompt_budget_below_the_shared_minimum_is_a_startup_error(key):
     issues = validate({key: 50})
 
     assert any(
-        issue.startswith("ERROR:") and key in issue and "below the minimum of 1000" in issue
+        issue.startswith("ERROR:") and key in issue and "accepted range: 1000 or greater" in issue
         for issue in issues
     )
     accepted = validate({key: 1000})

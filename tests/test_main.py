@@ -9,7 +9,7 @@ import pytest
 def test_main_importable():
     main = importlib.import_module("src.main")  # Should not raise
     assert callable(main.main)
-    assert callable(main.run_bot)
+    assert callable(main.setup_early_logging)
 
 
 def test_main_runs(monkeypatch):
@@ -18,7 +18,7 @@ def test_main_runs(monkeypatch):
     monkeypatch.setattr(sys, "argv", ["prog"])
 
     with (
-        patch("src.main.run_bot") as mock_run_bot,
+        patch("src.bot.run_bot") as mock_run_bot,
         patch("src.main.load_config") as mock_load_config,
         patch("src.main.parse_arguments") as mock_parse_arguments,
     ):
@@ -49,7 +49,7 @@ def test_main_rejects_a_config_path_that_is_not_a_file(monkeypatch, tmp_path, co
 
     with (
         patch("src.main.load_config") as mock_load_config,
-        patch("src.main.run_bot") as mock_run_bot,
+        patch("src.bot.run_bot") as mock_run_bot,
         pytest.raises(SystemExit) as exc_info,
     ):
         main.main()
@@ -70,7 +70,7 @@ def test_main_handles_exception(monkeypatch):
         msg = "fail"
         raise Exception(msg)
 
-    monkeypatch.setattr(main, "run_bot", _raise_fail)
+    monkeypatch.setattr("src.bot.run_bot", _raise_fail)
     # Mock the load_config to return valid config
     monkeypatch.setattr(
         main,
