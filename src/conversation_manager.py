@@ -319,11 +319,7 @@ class ThreadSafeConversationManager:
         user_lock = self._get_user_lock(key)
         with user_lock:
             with self._global_lock:
-                conversation = self._conversations.get(key)
-            if conversation is None:
-                conversation = []
-                with self._global_lock:
-                    self._conversations[key] = conversation
+                conversation = self._conversations.setdefault(key, [])
 
             message_entry = {"role": role, "content": content.strip()}
 

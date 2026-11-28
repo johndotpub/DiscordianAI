@@ -1,7 +1,6 @@
 """Discord bot manager class for handling bot lifecycle and events."""
 
 import asyncio
-import logging
 import os
 import signal
 import sys
@@ -93,26 +92,25 @@ class DiscordBotManager:
 
     async def _shutdown_with_timeout(self):
         """Run graceful shutdown with a hard upper bound."""
+        forced_exit = False
         try:
             await asyncio.wait_for(
                 self.graceful_shutdown(),
                 timeout=self.SHUTDOWN_TIMEOUT,
             )
         except TimeoutError:
-            self.logger.log(
-                logging.ERROR,
+            self.logger.error(  # noqa: TRY400 - the bound is the reported failure
                 "Graceful shutdown timed out after %s seconds; forcing process exit",
                 self.SHUTDOWN_TIMEOUT,
             )
-            sys.stdout.flush()
-            sys.stderr.flush()
-            os._exit(0)
+            forced_exit = True
         except Exception as exc:  # noqa: BLE001 - any shutdown failure must end in a clean exit
-            self.logger.log(
-                logging.ERROR,
+            self.logger.error(  # noqa: TRY400 - the class name replaces the traceback
                 "Graceful shutdown failed (%s); forcing process exit",
                 type(exc).__name__,
             )
+            forced_exit = True
+        if forced_exit:
             sys.stdout.flush()
             sys.stderr.flush()
             os._exit(0)
@@ -186,15 +184,27 @@ class DiscordBotManager:
         """Publish the gateway connection state for the health endpoint."""
         self.bot.discordian_gateway_connected = connected
 
+    async def _close_step(self, label: str, closer) -> None:
+        """Run one shutdown closer; one failure must not skip the later closers."""
+        try:
+            await closer()
+        except Exception as exc:  # noqa: BLE001 - the remaining closers must still run
+            self.logger.error(  # noqa: TRY400 - the class name replaces the traceback
+                "%s close failed (%s); continuing shutdown",
+                label,
+                type(exc).__name__,
+            )
+        else:
+            self.logger.info("%s closed", label)
+
     async def _close_cached_routers(self) -> None:
         """Close fallback routers cached for direct callers."""
         from . import smart_orchestrator  # noqa: PLC0415 - lazy shutdown import
 
-        try:
-            await smart_orchestrator.close_default_routers()
-            self.logger.info("Cached fallback routers closed")
-        except Exception:
-            self.logger.exception("Cached fallback router close failed")
+        await self._close_step(
+            "Cached fallback routers",
+            smart_orchestrator.close_default_routers,
+        )
 
     async def _stop_health_task(self) -> None:
         """Cancel and await the health-monitor task when on_ready created one."""
@@ -221,16 +231,7 @@ class DiscordBotManager:
         if not hasattr(pool_manager, "close_all"):
             return
 
-        try:
-            await pool_manager.close_all()
-        except Exception as exc:  # noqa: BLE001 - the remaining closers must still run
-            self.logger.log(
-                logging.ERROR,
-                "Connection pool close failed (%s); continuing shutdown",
-                type(exc).__name__,
-            )
-        else:
-            self.logger.info("Connection pools closed")
+        await self._close_step("Connection pools", pool_manager.close_all)
 
     async def graceful_shutdown(self):
         """Perform graceful shutdown of the bot and cleanup resources.
@@ -256,11 +257,7 @@ class DiscordBotManager:
 
         router = self.deps.get("router")
         if router is not None and hasattr(router, "aclose"):
-            try:
-                await router.aclose()
-                self.logger.info("Router HTTP client closed")
-            except Exception:
-                self.logger.exception("Router HTTP client close failed")
+            await self._close_step("Router HTTP client", router.aclose)
 
         await self._close_cached_routers()
 
