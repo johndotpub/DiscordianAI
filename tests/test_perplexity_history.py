@@ -1,14 +1,32 @@
 """Regression tests for conversation history on the Perplexity path."""
 
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 
 from src.conversation_manager import ThreadSafeConversationManager
-from src.models import AIClients, AIConfig, AIRequest, PerplexityConfig
-from src.perplexity_processing import _build_api_params, process_perplexity_message
+from src.models import AIClients, AIConfig, AIRequest, OpenAIConfig, PerplexityConfig
+from src.perplexity_processing import process_perplexity_message
+from src.providers.openai_chat import ChatCompletionsProvider
+from src.providers.perplexity import AgentResponsesProvider
 from src.smart_orchestrator import get_smart_response
 from tests.helpers import FakeResponse
+
+
+def _perplexity_params(model, system, user_msg, tokens, history=None):
+    config = PerplexityConfig(model=model, output_tokens=tokens)
+    provider = AgentResponsesProvider(SimpleNamespace(), config)
+    request = provider.build_request(system, user_msg, history, tokens)
+    return provider._api_params(request)
+
+
+def _openai_params(model, system, user_msg, tokens, history=None):
+    config = OpenAIConfig(model=model, system_message=system, output_tokens=tokens)
+    provider = ChatCompletionsProvider(SimpleNamespace(base_url="", api_key=""), config)
+    request = provider.build_request(system, user_msg, history, tokens)
+    return provider._api_params(request)
+
 
 HISTORY = [
     {"role": "user", "content": "Name two novels by Frank Herbert."},
@@ -83,16 +101,14 @@ async def test_perplexity_sends_full_history_with_current_message_last():
 
 
 def test_openai_and_perplexity_builders_share_history_structure():
-    from src.openai_processing import _build_openai_api_params
-
-    perplexity_params = _build_api_params(
+    perplexity_params = _perplexity_params(
         "perplexity/sonar",
         "You are a helpful assistant.",
         CURRENT,
         8000,
         HISTORY,
     )
-    openai_params = _build_openai_api_params(
+    openai_params = _openai_params(
         "gpt-5-mini",
         "You are a helpful assistant.",
         CURRENT,
@@ -112,7 +128,7 @@ def test_empty_history_produces_system_instructions_and_user_input():
     expected_input = [{"role": "user", "content": CURRENT}]
 
     for history in (None, []):
-        params = _build_api_params(
+        params = _perplexity_params(
             "perplexity/sonar",
             "You are a helpful assistant.",
             CURRENT,

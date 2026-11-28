@@ -6,7 +6,8 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from src.models import AIRequest, PerplexityConfig
-from src.perplexity_processing import _build_api_params, process_perplexity_message
+from src.perplexity_processing import process_perplexity_message
+from src.providers.perplexity import AgentResponsesProvider
 
 FETCHED_URL = "https://fetched.example/page"
 
@@ -35,12 +36,15 @@ def _message_item(text):
 
 def test_params_request_search_and_fetch_tools_with_bounded_steps():
     """The Agent API is asked for both tools and a bounded tool loop."""
-    params = _build_api_params(
-        "perplexity/sonar",
+    config = PerplexityConfig(model="perplexity/sonar", output_tokens=500)
+    provider = AgentResponsesProvider(SimpleNamespace(), config)
+    request = provider.build_request(
         "Answer with sources.",
         "Read https://example.com/page",
+        None,
         500,
     )
+    params = provider._api_params(request)
 
     assert params["tools"] == [{"type": "web_search"}, {"type": "fetch_url"}]
     assert params["extra_body"]["max_steps"] == 4

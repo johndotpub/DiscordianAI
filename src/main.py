@@ -16,26 +16,20 @@ if sys.version_info < (3, 12):  # noqa: UP036
     )
     sys.exit(1)
 
-import configparser
 import logging
-import os
 from pathlib import Path
-from typing import NoReturn
+from typing import Any, NoReturn
 
-import discord
-
-from .api_validation import log_validation_results, validate_output_token_limits
-from .bot import run_bot
 from .config import (
     DEFAULT_ACTIVITY_TYPE,
     DEFAULT_BOT_PRESENCE,
     DEFAULT_RATE_LIMIT,
     DEFAULT_RATE_LIMIT_PER,
+    DEFAULT_ROUTER_MODE,
     load_config,
     parse_arguments,
 )
 from .dependency_check import check_dependencies
-from .structured_logging import configure_structlog
 
 
 def setup_early_logging() -> logging.Logger:
@@ -47,44 +41,13 @@ def setup_early_logging() -> logging.Logger:
     Returns:
         logging.Logger: Early logger instance for startup phases
     """
+    from .structured_logging import configure_structlog  # noqa: PLC0415 - deferred import
+
     configure_structlog(json_logs=False, log_level="INFO")
 
     logger = logging.getLogger("discordianai.startup")
     logger.info("Early logging initialized")
     return logger
-
-
-def _log_color_is_explicit(config_file: str | None, base_folder: str | None) -> bool:
-    """Return whether the operator explicitly set ``DISCORDIANAI_LOG_COLOR``.
-
-    The loaded configuration always carries a value for the key, so the
-    default cannot be distinguished from an explicit setting after parsing.
-    Check the environment and the config file itself instead.
-
-    Args:
-        config_file: Config file path that was passed to ``load_config``.
-        base_folder: Optional base folder used to resolve a relative path.
-
-    Returns:
-        True when the environment or the ``[Logging]`` section sets the key.
-    """
-    if "DISCORDIANAI_LOG_COLOR" in os.environ:
-        return True
-    if not config_file:
-        return False
-
-    path = Path(config_file)
-    if base_folder and not path.is_absolute():
-        path = Path(base_folder) / path
-    if not path.is_file():
-        return False
-
-    parser = configparser.ConfigParser(interpolation=None)
-    try:
-        parser.read(path, encoding="utf-8")
-    except (configparser.Error, OSError):
-        return False
-    return parser.has_option("Logging", "DISCORDIANAI_LOG_COLOR")
 
 
 def _require_existing_config_file(
@@ -127,6 +90,8 @@ def setup_production_logging(config: dict, logger: logging.Logger) -> None:
         Exception: If logging configuration fails
     """
     try:
+        from .structured_logging import configure_structlog  # noqa: PLC0415 - deferred import
+
         log_level = config["LOG_LEVEL"].upper()
 
         # Validate log level
@@ -146,12 +111,13 @@ def setup_production_logging(config: dict, logger: logging.Logger) -> None:
         )
 
         # The process supervisor or launcher owns bot.log redirection.
-        # Keep a single structured stream here to avoid duplicate lines.
+        # Keep a single structured stream here to avoid duplicate lines, and
+        # only explain the deprecated key when the operator actually set it.
         configured_log_file = config.get("LOG_FILE")
-        if configured_log_file:
+        if configured_log_file and config.get("_LOG_FILE_EXPLICIT"):
             logger.info(
-                "LOG_FILE is ignored (configured as %r); logs go to stdout. "
-                "Redirect stdout or let the process supervisor capture the output.",
+                "LOG_FILE is ignored (configured as %r); logs go to stderr. "
+                "Redirect stderr, or let the process supervisor capture both streams.",
                 configured_log_file,
             )
 
@@ -205,8 +171,11 @@ def validate_critical_config(config: dict, logger: logging.Logger) -> None:
     Raises:
         ValueError: If critical configuration is missing or invalid
     """
+    import discord  # noqa: PLC0415 - deferred until the gate passes
+
+    from .api_validation import validate_output_token_limits  # noqa: PLC0415
+
     errors = _credential_errors(config)
-    warnings = []
 
     # Validate rate limiting settings
     try:
@@ -217,12 +186,10 @@ def validate_critical_config(config: dict, logger: logging.Logger) -> None:
     except (ValueError, TypeError):
         errors.append("RATE_LIMIT and RATE_LIMIT_PER must be valid integers")
 
-    # Validate the separate OpenAI and Perplexity output-token caps.
+    # Collect only output-cap errors; full API validation logs the warnings.
     for issue in validate_output_token_limits(config):
         if issue.startswith("ERROR:"):
             errors.append(issue.removeprefix("ERROR:").strip())
-        else:
-            warnings.append(issue.removeprefix("WARNING:").strip())
 
     # Validate Discord presence and activity types against discord.py's enums.
     # These are operator typos: reject them now instead of failing inside on_ready.
@@ -242,18 +209,17 @@ def validate_critical_config(config: dict, logger: logging.Logger) -> None:
         activity_values = ", ".join(valid_activity_types)
         errors.append(f"ACTIVITY_TYPE must be one of: {activity_values} (got {activity_type!r})")
 
-    # Check allowed channels; ID-based targeting is just as valid as names.
-    allowed_channels = config.get("ALLOWED_CHANNELS", [])
-    allowed_channel_ids = config.get("ALLOWED_CHANNEL_IDS", [])
-    if not allowed_channels and not allowed_channel_ids:
-        warnings.append(
-            "No ALLOWED_CHANNELS or ALLOWED_CHANNEL_IDS configured - "
-            "bot will not respond in any channels"
+    # Reject a router mode that cannot select a real implementation. This is
+    # checked before the bot starts so a typo cannot turn every message into an
+    # error reply while startup and /health look healthy.
+    router_mode = str(config.get("ROUTER_MODE", DEFAULT_ROUTER_MODE)).strip().lower()
+    if router_mode == "model":
+        errors.append("ROUTER_MODE=model is not implemented; use ROUTER_MODE=clef")
+    elif router_mode not in {"heuristic", "clef"}:
+        errors.append(
+            f"Unknown ROUTER_MODE {router_mode!r}; expected 'heuristic' or 'clef' "
+            "(the retired value is 'model')"
         )
-
-    # Log warnings
-    for warning in warnings:
-        logger.warning("Configuration warning: %s", warning)
 
     # Raise error if critical issues found
     if errors:
@@ -310,14 +276,19 @@ def main() -> NoReturn:
     Raises:
         SystemExit: If critical initialization fails
     """
-    # Step 1: Set up early logging before anything else
-    early_logger = setup_early_logging()
-    logger = None
-
+    # Step 1: check dependencies before importing the packages they describe.
     dependencies_ok, missing_dependencies = check_dependencies()
     if not dependencies_ok:
-        early_logger.error("Missing required packages: %s", ", ".join(missing_dependencies))
+        sys.stderr.write(
+            "Missing required packages: "
+            f"{', '.join(missing_dependencies)}\n"
+            "Install them with: pip install -r requirements.txt\n"
+        )
         sys.exit(1)
+
+    # Step 2: Set up early logging before anything else
+    early_logger = setup_early_logging()
+    logger = None
 
     try:
         # Step 2: Parse command-line arguments
@@ -332,10 +303,13 @@ def main() -> NoReturn:
 
         # Step 3: Load configuration (with early logging available for errors)
         early_logger.info("Loading configuration")
-        config = load_config(args.conf, getattr(args, "folder", None))
-        config["_LOG_COLOR_EXPLICIT"] = _log_color_is_explicit(
-            args.conf, getattr(args, "folder", None)
+        provenance: dict[str, Any] = {}
+        config = load_config(
+            args.conf,
+            getattr(args, "folder", None),
+            provenance=provenance,
         )
+        config["_LOG_COLOR_EXPLICIT"] = provenance.get("_LOG_COLOR_EXPLICIT", True)
         early_logger.info("Configuration loaded")
 
         # Step 4: Set up production logging based on config
@@ -351,6 +325,8 @@ def main() -> NoReturn:
         validate_critical_config(config, logger)
 
         # Step 5.1: Validate API parameters
+        from .api_validation import log_validation_results  # noqa: PLC0415
+
         logger.info("Validating API parameters")
         api_validation_passed = log_validation_results(config, logger)
         if not api_validation_passed:
@@ -371,6 +347,8 @@ def main() -> NoReturn:
         logger.info("Global exception handler configured")
 
         # Step 7: Start the bot (this blocks until the bot stops)
+        from .bot import run_bot  # noqa: PLC0415 - deferred until the gate passes
+
         logger.info("Starting Discord bot")
         run_bot(config)
 

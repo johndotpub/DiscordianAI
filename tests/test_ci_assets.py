@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+import re
 from shutil import which
 import subprocess
 
@@ -12,6 +13,8 @@ CI_PATH = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 DOCKER_PATH = REPO_ROOT / ".github" / "workflows" / "docker.yml"
 CODEQL_PATH = REPO_ROOT / ".github" / "codeql" / "codeql-config.yml"
 PREFLIGHT_PATH = REPO_ROOT / "scripts" / "preflight.sh"
+AUDIT_PATH = REPO_ROOT / "scripts" / "pip_audit.sh"
+TOX_PATH = REPO_ROOT / "tox.ini"
 
 CLEAR_TEXT_QUERY = "py/clear-text-logging-sensitive-data"
 
@@ -62,6 +65,17 @@ def _registry_markers(tags):
     return markers
 
 
+def test_markdown_only_changes_still_run_the_ci_jobs():
+    """Docs commits must run the docs-truth and changelog guards."""
+    workflow = _load_yaml(CI_PATH)
+    triggers = workflow.get("on", workflow.get(True))
+
+    for event in ("push", "pull_request"):
+        ignored = [str(pattern) for pattern in triggers[event].get("paths-ignore", [])]
+        assert "**.md" not in ignored, f"{event} still skips markdown-only changes"
+        assert "**/*.md" not in ignored, f"{event} still skips markdown-only changes"
+
+
 def test_ci_installs_a_built_wheel_and_runs_console_script():
     workflow = _load_yaml(CI_PATH)
     matching = []
@@ -82,6 +96,33 @@ def test_ci_installs_a_built_wheel_and_runs_console_script():
         "No CI job builds a wheel, verifies it ships a src/ package, installs it, "
         "and runs the console script"
     )
+
+
+def test_ci_runs_the_suite_against_declared_minimum_dependency_versions():
+    """A CI job installs lowest-direct runtime deps and runs the suite."""
+    workflow = _load_yaml(CI_PATH)
+    job = workflow["jobs"]["min-versions"]
+    commands = _job_commands(job)
+
+    assert "--resolution lowest-direct" in commands
+    assert "-r requirements.txt" in commands
+    assert "pytest" in commands
+    assert "--timeout=120" in commands
+
+
+def test_ci_wheel_job_imports_every_installed_src_module():
+    """The wheel smoke test must import every installed src module from outside the checkout."""
+    workflow = _load_yaml(CI_PATH)
+    wheel_commands = _job_commands(workflow["jobs"]["wheel"])
+
+    assert "cd /tmp" in wheel_commands
+    assert (
+        "pkgutil.walk_packages" in wheel_commands
+    ), "The wheel smoke job never imports the installed src modules"
+    assert "importlib.import_module" in wheel_commands
+    assert (
+        "failures" not in wheel_commands
+    ), "The wheel import check collects failures instead of failing on the first broken import"
 
 
 def test_docker_workflow_has_qemu_pr_build_and_split_registry_pushes():
@@ -130,6 +171,83 @@ def test_docker_workflow_has_qemu_pr_build_and_split_registry_pushes():
         pushed_registries |= markers
 
     assert pushed_registries == {"ghcr", "dockerhub"}
+
+
+def test_docker_publish_waits_for_a_successful_ci_run():
+    """The publish job may not start until CI has passed for this commit."""
+    workflow = _load_yaml(DOCKER_PATH)
+    jobs = workflow["jobs"]
+    gate = jobs["wait-for-ci"]
+    publish = jobs["publish"]
+
+    assert publish.get("needs") == "wait-for-ci"
+    assert gate.get("timeout-minutes") == 45
+    permissions = gate.get("permissions", {}) or {}
+    assert permissions.get("actions") == "read"
+    assert permissions.get("contents") == "read"
+    assert gate.get("env", {}).get("GH_TOKEN") == "${{ github.token }}"
+    assert gate.get("env", {}).get("GH_REPO") == "${{ github.repository }}"
+    assert "!= 'pull_request'" in str(gate.get("if", ""))
+
+    commands = _job_commands(gate)
+    assert "gh run list" in commands
+    assert "--workflow ci.yml" in commands
+    assert '--commit "$GITHUB_SHA"' in commands
+    assert "--limit 1" in commands
+    assert "--json databaseId" in commands
+    assert 'gh run watch "$run_id" --exit-status' in commands
+    assert "within 10 minutes" in commands
+    assert "push the commit to main or develop" in commands
+
+
+def test_docker_wait_for_ci_bounds_only_the_no_run_wait():
+    """Only a missing CI run has a ten-minute deadline; a started run may finish."""
+    workflow = _load_yaml(DOCKER_PATH)
+    commands = _job_commands(workflow["jobs"]["wait-for-ci"])
+
+    assert (
+        "no_run_deadline=$((SECONDS + 600))" in commands
+    ), "wait-for-ci has no ten-minute deadline for a commit with no CI run"
+
+    loop, watch = commands.split("done", 1)
+    assert 'while [[ -z "$run_id" ]]' in loop
+    no_run = loop.split('if [[ -z "$run_id" ]]; then', 1)
+    assert len(no_run) == 2, "wait-for-ci has no branch for a missing CI run"
+    assert (
+        "no_run_deadline" in no_run[1]
+    ), "the missing-run branch does not enforce the ten-minute deadline"
+
+    assert "gh run watch" in watch, "wait-for-ci never watches the run it found"
+    assert "--exit-status" in watch
+
+
+def test_docker_latest_tag_is_limited_to_main_and_version_tags():
+    """A dispatch from a feature branch must not overwrite the latest tag."""
+    workflow = _load_yaml(DOCKER_PATH)
+    publish = workflow["jobs"]["publish"]
+    metadata_steps = [
+        step
+        for step in publish.get("steps", []) or []
+        if _action(step).startswith("docker/metadata-action")
+    ]
+    assert metadata_steps
+
+    for step in metadata_steps:
+        tags = str((step.get("with", {}) or {}).get("tags", ""))
+        latest_lines = [line for line in tags.splitlines() if "value=latest" in line]
+        assert len(latest_lines) == 1, tags
+        latest = latest_lines[0]
+        assert "enable=" in latest, latest
+        assert "refs/heads/main" in latest, latest
+        assert "refs/tags/" in latest, latest
+
+
+def test_docker_publish_is_not_cancelled_mid_run():
+    """A newer push may cancel a pull-request build, not a publish run."""
+    workflow = _load_yaml(DOCKER_PATH)
+    concurrency = workflow.get("concurrency", {}) or {}
+
+    assert "github.event_name == 'pull_request'" in str(concurrency.get("cancel-in-progress", ""))
 
 
 def test_dockerhub_credentials_are_lifted_to_job_env_and_gate_the_step():
@@ -183,6 +301,25 @@ def test_codeql_clear_text_logging_filter_is_scoped_or_removed():
         assert (
             scoped_paths
         ), f"{CLEAR_TEXT_QUERY} is excluded repository-wide instead of at a call site"
+
+
+def test_pip_audit_ignores_only_the_documented_pynacl_advisories():
+    """The audit ignore list is exactly the two unreachable PyNaCl advisories."""
+    script = AUDIT_PATH.read_text(encoding="utf-8")
+    ignored = set(re.findall(r"--ignore-vuln\s+([A-Z0-9-]+)", script))
+
+    assert ignored == {"PYSEC-2026-1448", "PYSEC-2026-3002"}
+    assert "discord.py[voice]" in script
+    assert "1.6.2" in script
+    assert "SecretBox" in script
+    assert "Aead" in script
+
+
+def test_ci_and_tox_run_the_same_audit_script():
+    """Both audit entry points use the single documented ignore list."""
+    workflow = _load_yaml(CI_PATH)
+    assert "scripts/pip_audit.sh" in _job_commands(workflow["jobs"]["security"])
+    assert "scripts/pip_audit.sh" in TOX_PATH.read_text(encoding="utf-8")
 
 
 def test_coverage_upload_failure_is_visible():

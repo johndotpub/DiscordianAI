@@ -5,7 +5,7 @@ import re
 
 import pytest
 
-from src import perplexity_processing
+from src.providers import perplexity
 from tests.golden_cases import (
     CASES_BY_SURFACE,
     SURFACE_CITATION_EMBED,
@@ -86,16 +86,16 @@ def test_message_and_embed_styles_differ_only_in_brackets():
 def test_bare_url_strip_output_is_identical_for_each_url_count(count):
     text, urls, expected = _strip_case(count)
 
-    assert perplexity_processing._clean_bare_urls_safely(text, urls) == expected
+    assert perplexity._clean_bare_urls_safely(text, urls) == expected
 
 
 @pytest.mark.parametrize("count", [1, 5, 20])
 def test_bare_url_strip_uses_one_regex_pass(monkeypatch, count):
     text, urls, _ = _strip_case(count)
     counting_regex = _CountingRegex()
-    monkeypatch.setattr(perplexity_processing, "re", counting_regex)
+    monkeypatch.setattr(perplexity, "re", counting_regex)
 
-    perplexity_processing._clean_bare_urls_safely(text, urls)
+    perplexity._clean_bare_urls_safely(text, urls)
 
     assert counting_regex.calls == {"compile": 1, "sub": 1}
 

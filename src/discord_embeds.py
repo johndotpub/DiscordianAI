@@ -15,6 +15,24 @@ from .config import (
 )
 from .truncation import truncate_with_notice
 
+_EMBED_TRUNCATION_MARKER = "..."
+
+
+def clamp_embed_description(text: str) -> str:
+    """Clamp an embed description to Discord's hard character limit.
+
+    Args:
+        text: Rendered embed description.
+
+    Returns:
+        The original text when it fits, otherwise a prefix ending with the
+        existing ellipsis marker.
+    """
+    if len(text) <= EMBED_LIMIT:
+        return text
+    available = EMBED_LIMIT - len(_EMBED_TRUNCATION_MARKER)
+    return truncate_with_notice(text, available, _EMBED_TRUNCATION_MARKER)[0]
+
 
 class CitationEmbedFormatter:
     """Formats Perplexity responses with citations into Discord embeds.
@@ -66,7 +84,9 @@ class CitationEmbedFormatter:
         # Discord embed description has a character limit
         was_truncated = original_formatted_length > EMBED_LIMIT
         if was_truncated:
-            formatted_content, _ = truncate_with_notice(formatted_content, EMBED_SAFE_LIMIT, "...")
+            formatted_content, _ = truncate_with_notice(
+                formatted_content, EMBED_SAFE_LIMIT, _EMBED_TRUNCATION_MARKER
+            )
             self.logger.warning(
                 "Embed description truncated from %d to %d chars",
                 original_formatted_length,

@@ -1,8 +1,15 @@
 # Tests for api_validation.py functionality
 
+import logging
+
+import pytest
+
 from src.api_validation import (
     VALID_OPENAI_URL_PATTERN,
     VALID_PERPLEXITY_URL_PATTERN,
+    log_validation_results,
+    validate_connection_pool_config,
+    validate_conversation_lifecycle_config,
     validate_full_config,
     validate_openai_api_key_format,
     validate_openai_config,
@@ -14,44 +21,22 @@ from src.api_validation import (
 class TestAPIKeyFormatValidation:
     """Test API key format validation functions."""
 
-    def test_validate_openai_api_key_format_valid(self):
-        """Test valid OpenAI API key formats."""
-        valid_keys = [
+    @pytest.mark.parametrize(
+        "api_key",
+        [
+            None,
             "sk-" + "a" * 32,
             "sk-" + "A" * 32,
             "sk-" + "0" * 32,
-            "sk-" + "aA0" * 20,  # Mixed case and numbers
-        ]
-
-        for key in valid_keys:
-            is_valid, error_msg = validate_openai_api_key_format(key)
-            assert is_valid, f"Key {key[:10]}... should be valid"
-            assert error_msg is None
-
-    def test_validate_openai_api_key_format_invalid(self):
-        """Only empty or whitespace-only keys are invalid."""
-        invalid_keys = [
-            "",
-            " ",
-            "   \n\t",
-        ]
-
-        for key in invalid_keys:
-            is_valid, error_msg = validate_openai_api_key_format(key)
-            assert not is_valid, f"Key {key!r} should be invalid"
-            assert error_msg is not None
-            assert "OPENAI_API_KEY" in error_msg
-
-    def test_validate_openai_api_key_format_accepts_non_sk_shape(self):
-        """Non-OpenAI-compatible providers use their own key formats."""
-        for key in ("invalid-key", "pk-" + "a" * 32, "ollama-" + "a" * 32):
-            is_valid, error_msg = validate_openai_api_key_format(key)
-            assert is_valid, f"Key {key[:10]}... should be accepted"
-            assert error_msg is None
-
-    def test_validate_openai_api_key_format_none(self):
-        """Test None OpenAI API key (should be valid as optional)."""
-        is_valid, error_msg = validate_openai_api_key_format(None)
+            "sk-" + "aA0" * 20,
+            "invalid-key",
+            "pk-" + "a" * 32,
+            "ollama-" + "a" * 32,
+        ],
+    )
+    def test_validate_openai_api_key_format_accepts_non_blank_keys(self, api_key):
+        """None and every non-blank key are accepted; the provider judges the shape."""
+        is_valid, error_msg = validate_openai_api_key_format(api_key)
         assert is_valid
         assert error_msg is None
 
@@ -98,20 +83,17 @@ class TestAPIKeyFormatValidation:
 class TestOpenAIConfigValidation:
     """Test OpenAI configuration validation."""
 
-    def test_validate_openai_config_valid(self):
-        """Test validation of valid Ollama Cloud configuration."""
+    def test_validate_openai_config_accepts_ollama_style_key(self):
+        """A non-sk key from the configured provider produces no issues."""
         config = {
-            "OPENAI_API_KEY": "ollama-" + "a" * 32,
+            "OPENAI_API_KEY": "a" * 32,
             "OPENAI_API_URL": "https://ollama.com/v1/",
             "GPT_MODEL": "deepseek-v4.1-flash:1017",
             "OUTPUT_TOKENS": 16384,
             "INPUT_TOKENS": 250000,
         }
 
-        issues = validate_openai_config(config)
-        # Should have no errors; the non-sk key is a warning.
-        errors = [issue for issue in issues if issue.startswith("ERROR:")]
-        assert len(errors) == 0
+        assert validate_openai_config(config) == []
 
     def test_validate_openai_config_invalid_url(self):
         """Test validation with invalid OpenAI API URL."""
@@ -123,25 +105,67 @@ class TestOpenAIConfigValidation:
         issues = validate_openai_config(config)
         assert any("Invalid OpenAI API URL" in issue for issue in issues)
 
-    def test_validate_openai_config_invalid_model(self):
-        """Any non-empty model identifier is accepted without a warning."""
+    def test_openai_config_accepts_an_sk_shaped_key_without_a_warning(self):
+        """An OpenAI-shaped key is accepted without a shape warning."""
         config = {
-            "GPT_MODEL": "gpt-7-invalid",
+            "OPENAI_API_KEY": "sk-" + "a" * 32,
+            "OPENAI_API_URL": "https://api.openai.com/v1/",
+        }
+
+        assert validate_openai_config(config) == []
+
+    def test_startup_validation_accepts_non_sk_key_without_warning(self, caplog):
+        """A startup run logs no key-shape warning for an Ollama-style key."""
+        config = {
+            "DISCORD_TOKEN": "test_token",
+            "OPENAI_API_KEY": "a" * 32,
+            "OPENAI_API_URL": "https://ollama.com/v1/",
+            "GPT_MODEL": "deepseek-v4.1-flash:1017",
+            "ALLOWED_CHANNELS": ["general"],
+        }
+        logger = logging.getLogger("test.api-validation.startup")
+
+        with caplog.at_level(logging.INFO, logger=logger.name):
+            passed = log_validation_results(config, logger)
+
+        assert passed is True
+        warnings = [
+            record.getMessage() for record in caplog.records if record.levelno >= logging.WARNING
+        ]
+        assert warnings == []
+
+    @pytest.mark.parametrize("api_key", ["", " ", "   \n\t"])
+    def test_blank_openai_key_still_fails(self, api_key):
+        """Empty and whitespace-only keys keep their existing error text."""
+        is_valid, error_msg = validate_openai_api_key_format(api_key)
+        assert is_valid is False
+        assert error_msg is not None
+        assert error_msg.startswith("OPENAI_API_KEY must not be empty.")
+
+        config = {
+            "OPENAI_API_KEY": api_key,
+            "OPENAI_API_URL": "https://ollama.com/v1/",
         }
 
         issues = validate_openai_config(config)
-        assert not any("model" in issue.lower() for issue in issues)
 
-    def test_validate_openai_config_invalid_api_key(self):
-        """A non-sk key is a warning, never a fatal error."""
+        assert any(
+            issue.startswith("ERROR:") and "OPENAI_API_KEY" in issue for issue in issues
+        ), issues
+
+    def test_missing_openai_key_with_openai_configured_still_fails(self):
+        """A missing key for a configured provider is still a startup error."""
         config = {
-            "OPENAI_API_KEY": "invalid-key-format",
+            "OPENAI_API_URL": "https://ollama.com/v1/",
+            "GPT_MODEL": "deepseek-v4.1-flash:1017",
         }
 
         issues = validate_openai_config(config)
-        errors = [issue for issue in issues if issue.startswith("ERROR:")]
-        assert not errors
-        assert any("does not match OpenAI's 'sk-' key format" in issue for issue in issues)
+
+        assert any(
+            issue.startswith("ERROR:") and "OPENAI_API_KEY is required" in issue
+            for issue in issues
+        ), issues
 
     def test_validate_openai_config_high_token_limits(self):
         """Test validation with very high token limits."""
@@ -209,6 +233,42 @@ class TestPerplexityConfigValidation:
         assert len(errors) == 0
 
 
+@pytest.mark.parametrize(
+    ("validator", "key", "value", "needle"),
+    [
+        (validate_perplexity_config, "PERPLEXITY_INPUT_TOKENS", 0, "must be positive"),
+        (validate_perplexity_config, "PERPLEXITY_INPUT_TOKENS", -1, "must be positive"),
+        (
+            validate_perplexity_config,
+            "PERPLEXITY_CONTEXT_WINDOW",
+            "not-a-number",
+            "must be an integer greater than 0",
+        ),
+        (validate_openai_config, "INPUT_TOKENS", 50, "accepted range: 1000 or greater"),
+        (validate_openai_config, "INPUT_TOKENS", 0, "must be positive"),
+    ],
+)
+def test_prompt_budget_errors(validator, key, value, needle):
+    """A non-positive, malformed, or undersized budget is a startup error."""
+    issues = validator({key: value})
+
+    assert any(issue.startswith("ERROR:") and key in issue and needle in issue for issue in issues)
+
+
+@pytest.mark.parametrize(
+    ("validator", "key"),
+    [
+        (validate_openai_config, "INPUT_TOKENS"),
+        (validate_perplexity_config, "PERPLEXITY_INPUT_TOKENS"),
+    ],
+)
+def test_prompt_budget_at_the_shared_minimum_is_accepted(validator, key):
+    """The shared 1000-token minimum itself is accepted."""
+    issues = validator({key: 1000})
+
+    assert not any(issue.startswith("ERROR:") and key in issue for issue in issues)
+
+
 class TestFullConfigValidation:
     """Test full configuration validation."""
 
@@ -272,6 +332,7 @@ class TestFullConfigValidation:
             "DISCORD_TOKEN": "test_token",
             "OPENAI_API_KEY": "sk-" + "a" * 32,
             "OUTPUT_TOKENS": 60000,  # Very high (warning)
+            "PERPLEXITY_OUTPUT_TOKENS": 100,
             "RATE_LIMIT": 150,  # Very high (warning)
             "ALLOWED_CHANNELS": [],  # Empty (warning)
         }
@@ -279,6 +340,71 @@ class TestFullConfigValidation:
         warnings, errors = validate_full_config(config)
         assert len(errors) == 0
         assert len(warnings) > 0
+
+
+@pytest.mark.parametrize("key", ["OPENAI_MAX_CONNECTIONS", "PERPLEXITY_MAX_CONNECTIONS"])
+@pytest.mark.parametrize("value", [0, -1])
+def test_non_positive_connection_limit_is_a_startup_error(key, value):
+    """A pool with no connections waits out every request and then fails."""
+    issues = validate_connection_pool_config({key: value})
+
+    assert any(
+        issue.startswith("ERROR:") and key in issue and "positive" in issue for issue in issues
+    )
+
+
+def test_non_positive_connection_limit_reaches_full_validation():
+    """The pool check is part of the startup gate, not just a unit helper."""
+    config = {
+        "DISCORD_TOKEN": "test_token",
+        "OPENAI_API_KEY": "sk-" + "a" * 32,
+        "ALLOWED_CHANNELS": ["general"],
+        "OPENAI_MAX_CONNECTIONS": 0,
+    }
+
+    _, errors = validate_full_config(config)
+
+    assert any("OPENAI_MAX_CONNECTIONS" in error for error in errors)
+
+
+@pytest.mark.parametrize(
+    ("key", "effect"),
+    [
+        ("MAX_HISTORY_PER_USER", "0 keeps all history"),
+        ("CONVERSATION_TTL_SECONDS", "disables expiry"),
+        ("USER_LOCK_CLEANUP_INTERVAL", "every call"),
+    ],
+)
+@pytest.mark.parametrize("value", [0, -1])
+def test_non_positive_conversation_limits_warn_without_stopping(key, effect, value):
+    """These already accept non-positive values, so they warn instead of aborting."""
+    config = {
+        "DISCORD_TOKEN": "test_token",
+        "OPENAI_API_KEY": "sk-" + "a" * 32,
+        "ALLOWED_CHANNELS": ["general"],
+        key: value,
+    }
+
+    warnings, errors = validate_full_config(config)
+
+    assert not any(key in error for error in errors)
+    matching = [warning for warning in warnings if key in warning]
+    assert len(matching) == 1
+    assert matching[0].startswith("WARNING:")
+    assert effect in matching[0]
+
+
+def test_conversation_lifecycle_helper_reports_positive_values_as_clean():
+    """The warning helper stays silent for the documented defaults."""
+    issues = validate_conversation_lifecycle_config(
+        {
+            "MAX_HISTORY_PER_USER": 100,
+            "CONVERSATION_TTL_SECONDS": 7200,
+            "USER_LOCK_CLEANUP_INTERVAL": 3600,
+        }
+    )
+
+    assert issues == []
 
 
 class TestURLPatternValidation:
@@ -337,3 +463,74 @@ class TestURLPatternValidation:
 
         for url in invalid_urls:
             assert not VALID_PERPLEXITY_URL_PATTERN.match(url), f"URL {url} should be invalid"
+
+
+def test_chat_input_plus_output_must_fit_the_context_window():
+    """A small CONTEXT_WINDOW cannot leave a 250K prompt budget in place."""
+    issues = validate_openai_config(
+        {
+            "INPUT_TOKENS": 250000,
+            "OUTPUT_TOKENS": 16384,
+            "CONTEXT_WINDOW": 2000,
+        }
+    )
+
+    assert any(
+        issue.startswith("ERROR:")
+        and "INPUT_TOKENS (250000)" in issue
+        and "OUTPUT_TOKENS (16384)" in issue
+        and "CONTEXT_WINDOW (2000)" in issue
+        for issue in issues
+    )
+    assert not any(issue.startswith("ERROR:") for issue in validate_openai_config({}))
+
+
+def test_perplexity_input_plus_output_must_fit_the_context_window():
+    """The same relation is enforced for the Sonar budget."""
+    issues = validate_perplexity_config(
+        {
+            "PERPLEXITY_INPUT_TOKENS": 111000,
+            "PERPLEXITY_OUTPUT_TOKENS": 16384,
+            "PERPLEXITY_CONTEXT_WINDOW": 2000,
+        }
+    )
+
+    assert any(
+        issue.startswith("ERROR:")
+        and "PERPLEXITY_INPUT_TOKENS (111000)" in issue
+        and "PERPLEXITY_OUTPUT_TOKENS (16384)" in issue
+        and "PERPLEXITY_CONTEXT_WINDOW (2000)" in issue
+        for issue in issues
+    )
+
+
+def test_perplexity_relation_uses_the_lowered_shared_values():
+    """A lowered shared budget is the effective one, so the error names it."""
+    issues = validate_perplexity_config(
+        {
+            "INPUT_TOKENS": 500,
+            "CONTEXT_WINDOW": 4000,
+            "PERPLEXITY_INPUT_TOKENS": 111000,
+            "PERPLEXITY_CONTEXT_WINDOW": 128000,
+            "PERPLEXITY_OUTPUT_TOKENS": 5000,
+        }
+    )
+
+    assert any(
+        issue.startswith("ERROR:")
+        and "INPUT_TOKENS (500)" in issue
+        and "CONTEXT_WINDOW (4000)" in issue
+        and "PERPLEXITY_INPUT_TOKENS" not in issue
+        for issue in issues
+    )
+
+    accepted = validate_perplexity_config(
+        {
+            "INPUT_TOKENS": 500,
+            "CONTEXT_WINDOW": 4000,
+            "PERPLEXITY_INPUT_TOKENS": 111000,
+            "PERPLEXITY_CONTEXT_WINDOW": 128000,
+            "PERPLEXITY_OUTPUT_TOKENS": 100,
+        }
+    )
+    assert not any(issue.startswith("ERROR:") for issue in accepted)
