@@ -38,9 +38,9 @@ def _clause_counts(router: HeuristicRouter, text: str) -> list[int]:
     """Return the cue work for 500, 1,000, and 2,000 characters of ``text``."""
     counts: list[int] = []
     for size in SIZES:
-        features._reset_decision_stats()
+        features._DECISION_STATS["clauses"] = 0
         router.decide_sync(RouterInput(text=text[:size], now=FIXED_NOW))
-        counts.append(features._decision_stats()["clauses"])
+        counts.append(features._DECISION_STATS["clauses"])
     return counts
 
 

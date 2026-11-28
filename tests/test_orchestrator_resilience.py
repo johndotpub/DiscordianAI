@@ -171,10 +171,25 @@ async def test_failing_history_write_still_returns_the_openai_only_answer(caplog
     )
 
 
+class _LexiconFailingRouter:
+    """A router whose lexicon fails on the first decision."""
+
+    router_id = "gate"
+    policy_version = "1"
+
+    async def decide(self, request):
+        _ = request
+        msg = "lexicon is missing"
+        raise LexiconError(msg)
+
+
 @pytest.mark.asyncio
 async def test_lexicon_failure_falls_back_to_a_local_answer(caplog):
     caplog.set_level(logging.ERROR, logger="src.smart_orchestrator")
-    request = _request("Tell me something interesting", MagicMock())
+    manager = MagicMock(spec=ThreadSafeConversationManager)
+    manager.get_recent_ai_service.return_value = None
+    manager.get_conversation.return_value = []
+    request = _request("Tell me something interesting", manager)
     clients = AIClients(openai=object(), perplexity=object())
     captured = {}
 
@@ -183,14 +198,17 @@ async def test_lexicon_failure_falls_back_to_a_local_answer(caplog):
         return "A successful local answer"
 
     with (
-        patch(
-            "src.smart_orchestrator.build_router",
-            side_effect=LexiconError("lexicon is missing"),
-        ),
         patch("src.smart_orchestrator.process_openai_message", new=fake_openai),
         patch("src.smart_orchestrator.process_perplexity_message", new=AsyncMock()),
     ):
-        response, _suppress, _embed = await get_smart_response(request, [], clients, AIConfig())
+        response, _suppress, _embed = await get_smart_response(
+            request,
+            [],
+            clients,
+            AIConfig(),
+            {"ROUTER_MODE": "heuristic"},
+            router=_LexiconFailingRouter(),
+        )
 
     assert response == "A successful local answer"
     assert captured["routing"].route == "local"

@@ -21,12 +21,19 @@ from .message_splitter import is_inside_rendered_code
 from .models import AIClients, AIConfig, AIRequest, RoutingMetadata
 from .openai_processing import process_openai_message
 from .perplexity_processing import process_perplexity_message
-from .routing import HeuristicRouter, build_router, decision_log_fields, router_config_key
+from .routing import (
+    HeuristicRouter,
+    LocalFallbackRouter,
+    RouterInput,
+    build_router,
+    decision_log_fields,
+    router_config_key,
+)
 from .routing.context import build_router_input
 from .routing.contracts import RouteDecision
 from .routing.lexicon import LexiconError
 from .routing.services import ROUTE_BY_SERVICE
-from .routing.text import normalise_apostrophes
+from .routing.text import APOSTROPHES
 
 # Get centralized error messages
 ERROR_MESSAGES = get_error_messages()
@@ -274,7 +281,7 @@ def _detect_openai_web_inability(response_text: str) -> bool:
 
     # Apostrophe normalisation is one-for-one, so the match offsets remain
     # valid positions in the original text used by the quote/narrative checks.
-    normalised_text = normalise_apostrophes(response_text)
+    normalised_text = response_text.translate(APOSTROPHES)
     for pattern in _OPENAI_WEB_INABILITY_PATTERNS:
         for match in pattern.finditer(normalised_text):
             if match.start() > _EARLY_WEB_INABILITY_WINDOW:
@@ -323,10 +330,8 @@ def _vision_decision(decision: RouteDecision) -> RouteDecision:
 
 def _local_fallback_decision(request: AIRequest) -> RouteDecision:
     """Return a deterministic local decision that needs no lexicon or history."""
-    return RouteDecision(
-        route="local",
-        reasons=("fallback:lexicon_error",),
-        text=getattr(request, "message", "") or "",
+    return LocalFallbackRouter().decide_sync(
+        RouterInput(text=getattr(request, "message", "") or "")
     )
 
 
@@ -414,8 +419,6 @@ async def _build_route_decision(
             router_input,
             text=_sanitize_for_routing(router_input.text),
         )
-    except LexiconError as exc:
-        return _lexicon_fallback_decision(request, exc)
     except (NotImplementedError, ValueError):
         raise
     except Exception as exc:

@@ -1,7 +1,7 @@
 """Text views and unweighted routing cues."""
 
 from bisect import bisect_left, bisect_right
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from datetime import date
 from functools import lru_cache
@@ -16,14 +16,11 @@ from .text import APOSTROPHES, TOKEN_PATTERN
 _DECISION_STATS = {"clauses": 0}
 
 
-def _reset_decision_stats() -> None:
-    """Reset the cue-work counters used by the routing performance test."""
-    _DECISION_STATS["clauses"] = 0
-
-
-def _decision_stats() -> dict[str, int]:
-    """Return a snapshot of the cue-work counters."""
-    return dict(_DECISION_STATS)
+def _finditer(pattern: re.Pattern[str], text: str) -> Iterator[re.Match[str]]:
+    """Yield the pattern's matches while counting each one as cue work."""
+    for match in pattern.finditer(text):
+        _DECISION_STATS["clauses"] += 1
+        yield match
 
 
 SOURCE_EXTENSIONS = frozenset(
@@ -698,20 +695,18 @@ def extract_overrides(text_views: TextViews, lexicon: Lexicon) -> tuple[Cue, ...
     cues: list[Cue] = []
     for kind in sorted(lexicon.overrides):
         for pattern in lexicon.overrides[kind]:
-            for match in pattern.finditer(text_views.folded):
-                _DECISION_STATS["clauses"] += 1
-                cues.append(
-                    Cue(
-                        signal=f"override.{kind}",
-                        klass="override",
-                        span=text_views.surface_span(match.start(), match.end()),
-                        detail=match.group(),
-                        source="override",
-                    )
+            cues.extend(
+                Cue(
+                    signal=f"override.{kind}",
+                    klass="override",
+                    span=text_views.surface_span(match.start(), match.end()),
+                    detail=match.group(),
+                    source="override",
                 )
+                for match in _finditer(pattern, text_views.folded)
+            )
 
-    for match in _URL_CANDIDATE_PATTERN.finditer(text_views.surface):
-        _DECISION_STATS["clauses"] += 1
+    for match in _finditer(_URL_CANDIDATE_PATTERN, text_views.surface):
         token = match.group().strip(".,;:!?)]}>'\"")
         if token and is_url(token):
             cues.append(
@@ -763,8 +758,7 @@ def extract_cues(
     cues.extend(_error_code_cues(cue_views, tokens))
 
     current_year = (clock or date.today)().year
-    for match in _YEAR_PATTERN.finditer(folded):
-        _DECISION_STATS["clauses"] += 1
+    for match in _finditer(_YEAR_PATTERN, folded):
         number = int(match.group())
         if current_year - 1 <= number <= current_year + 1:
             add("time.year", "bearing", match.span(), match.group())
@@ -793,8 +787,7 @@ def extract_cues(
     _add_pattern(cues, cue_views, _NARRATIVE_PATTERN, ("neg.narrative", "framing"))
     _add_pattern(cues, cue_views, _LOOKUP_PATTERN, ("cue.lookup", "framing"))
 
-    for match in _ENTITY_PATTERN.finditer(surface):
-        _DECISION_STATS["clauses"] += 1
+    for match in _finditer(_ENTITY_PATTERN, surface):
         first_word = match.group().split()[0].lower()
         if first_word in _ENTITY_STOPWORDS or is_url(match.group()):
             continue
@@ -802,8 +795,7 @@ def extract_cues(
 
     for start, end, kind in code_regions:
         add("code.shape", "framing", (start, end), kind)
-    for match in _TRACEBACK_PATTERN.finditer(original.surface):
-        _DECISION_STATS["clauses"] += 1
+    for match in _finditer(_TRACEBACK_PATTERN, original.surface):
         add("code.shape", "framing", match.span(), "traceback")
 
     cues.extend(
@@ -994,25 +986,18 @@ def _term_token_indexes(
 def _supplied_artefact_spans(views: TextViews) -> tuple[tuple[int, int], ...]:
     if not any(marker in views.folded for marker in _SUPPLIED_MARKERS):
         return ()
-    spans: set[tuple[int, int]] = set()
-    for match in _SUPPLIED_ARTEFACT_PATTERN.finditer(views.folded):
-        _DECISION_STATS["clauses"] += 1
-        spans.add(match.span())
+    spans: set[tuple[int, int]] = {
+        match.span() for match in _finditer(_SUPPLIED_ARTEFACT_PATTERN, views.folded)
+    }
     if _IN_PLAIN_ENGLISH_PATTERN.search(views.folded) and _QUOTED_BLOCK_PATTERN.search(
         views.surface
     ):
-        for match in _IN_PLAIN_ENGLISH_PATTERN.finditer(views.folded):
-            _DECISION_STATS["clauses"] += 1
-            spans.add(match.span())
+        spans.update(match.span() for match in _finditer(_IN_PLAIN_ENGLISH_PATTERN, views.folded))
     return tuple(sorted(spans))
 
 
 def _duration_spans(folded: str) -> tuple[tuple[int, int], ...]:
-    spans: list[tuple[int, int]] = []
-    for match in _DURATION_PATTERN.finditer(folded):
-        _DECISION_STATS["clauses"] += 1
-        spans.append(match.span())
-    return tuple(spans)
+    return tuple(match.span() for match in _finditer(_DURATION_PATTERN, folded))
 
 
 def _overlaps(span: tuple[int, int], regions: tuple[tuple[int, int], ...]) -> bool:
@@ -1040,17 +1025,16 @@ def _add_pattern(
     source: Source = "structural",
 ) -> None:
     signal, klass = signal_klass
-    for match in pattern.finditer(text_views.folded):
-        _DECISION_STATS["clauses"] += 1
-        cues.append(
-            Cue(
-                signal=signal,
-                klass=klass,
-                span=text_views.surface_span(match.start(), match.end()),
-                detail=match.group(),
-                source=source,
-            )
+    cues.extend(
+        Cue(
+            signal=signal,
+            klass=klass,
+            span=text_views.surface_span(match.start(), match.end()),
+            detail=match.group(),
+            source=source,
         )
+        for match in _finditer(pattern, text_views.folded)
+    )
 
 
 def _sorted_cues(cues: list[Cue]) -> tuple[Cue, ...]:
@@ -1068,11 +1052,9 @@ def _sorted_cues(cues: list[Cue]) -> tuple[Cue, ...]:
 
 
 def _tokens(folded: str) -> tuple[tuple[str, int, int], ...]:
-    tokens: list[tuple[str, int, int]] = []
-    for match in TOKEN_PATTERN.finditer(folded):
-        _DECISION_STATS["clauses"] += 1
-        tokens.append((match.group(), match.start(), match.end()))
-    return tuple(tokens)
+    return tuple(
+        (match.group(), match.start(), match.end()) for match in _finditer(TOKEN_PATTERN, folded)
+    )
 
 
 def _has_copula_near(
@@ -1104,16 +1086,12 @@ def _valid_host(host: str, *, require_known_suffix: bool) -> bool:
 def _code_regions(text: str) -> tuple[tuple[int, int, str], ...]:
     if "```" not in text and _DOT_LETTER_PATTERN.search(text) is None:
         return ()
-    fences: list[tuple[int, int, str]] = []
-    for match in _FENCE_PATTERN.finditer(text):
-        _DECISION_STATS["clauses"] += 1
-        fences.append((match.start(), match.end(), "fence"))
+    fences = [(match.start(), match.end(), "fence") for match in _finditer(_FENCE_PATTERN, text)]
     fences = _merge_adjacent_regions(fences)
     masked = _mask_regions(text, fences)
-    filenames: list[tuple[int, int, str]] = []
-    for match in _FILENAME_PATTERN.finditer(masked):
-        _DECISION_STATS["clauses"] += 1
-        filenames.append((match.start(), match.end(), "filename"))
+    filenames = [
+        (match.start(), match.end(), "filename") for match in _finditer(_FILENAME_PATTERN, masked)
+    ]
     return tuple(_merge_adjacent_regions([*fences, *filenames]))
 
 

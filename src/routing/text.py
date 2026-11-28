@@ -15,12 +15,3 @@ APOSTROPHES = str.maketrans(
     }
 )
 """Typographic apostrophes mapped to the ASCII apostrophe in one place."""
-
-
-def normalise_apostrophes(text: str) -> str:
-    """Replace typographic apostrophes with the ASCII apostrophe.
-
-    The replacement is one character for one character, so offsets into the
-    returned text remain valid positions in the original.
-    """
-    return text.translate(APOSTROPHES)
