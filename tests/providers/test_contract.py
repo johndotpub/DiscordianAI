@@ -13,7 +13,7 @@ from src.error_handling import (
     classify_error,
     get_circuit_breaker,
 )
-from src.health_checks import PROVIDER_HEALTH_SPECS
+from src.health_checks import PROVIDER_HEALTH_SPECS, APIHealthMonitor
 from src.health_server import PROVIDER_NAMES
 from src.models import AIRequest, OpenAIConfig, PerplexityConfig
 from src.openai_processing import process_openai_message
@@ -443,6 +443,37 @@ async def test_probe_reports_success_and_failure(client_factory, provider_factor
 
     assert result.ok is False
     assert "RuntimeError" in result.detail
+
+
+@pytest.mark.asyncio
+async def test_probe_detail_omits_provider_text_and_body(caplog):
+    """A probe failure names its class and status without provider text."""
+    marker = "PROBE-BODY-MARKER-2468"
+    client = FakeChatClient([])
+    client.models.list = AsyncMock(
+        side_effect=sdk_status_error(
+            openai.InternalServerError,
+            500,
+            message=marker,
+            body={"error": {"message": marker}},
+        )
+    )
+    provider = ChatCompletionsProvider(client, _openai_config())
+
+    with caplog.at_level(logging.DEBUG):
+        probe = await provider.probe()
+        health = await APIHealthMonitor().check_openai_health(
+            client,
+            {"GPT_MODEL": "gpt-5-mini"},
+        )
+
+    assert probe.ok is False
+    assert "InternalServerError" in probe.detail
+    assert "500" in probe.detail
+    assert marker not in probe.detail
+    assert marker not in health.error
+    assert marker not in str(health.details)
+    assert marker not in caplog.text
 
 
 @pytest.mark.asyncio

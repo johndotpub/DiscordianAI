@@ -118,7 +118,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   counter.
 - **Startup reachability checks log one line per provider.** Each checked service
   reports its status, latency, and classified error type; provider text, request
-  and response bodies, and keys are not logged.
+  and response bodies, and keys are not logged. A failed probe reports the exception
+  class, its HTTP status when one is available, and the classified type instead of the
+  exception message, so a provider URL query or response body cannot reach health output
+  or logs.
 - **Ollama Cloud is the default OpenAI-compatible chat provider.** `OPENAI_API_URL` defaults to
   `https://ollama.com/v1/` and `GPT_MODEL` defaults to `deepseek-v4.1-flash:1017`. OpenAI remains
   supported by changing `OPENAI_API_URL`, `GPT_MODEL`, and `OPENAI_API_KEY`; the Perplexity path is

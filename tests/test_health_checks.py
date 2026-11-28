@@ -83,7 +83,7 @@ class TestAPIHealthMonitor:
 
     @pytest.mark.asyncio
     async def test_openai_health_check_failure(self):
-        """Test OpenAI health check with API failure."""
+        """The health result names the failure class without its text."""
         # Mock OpenAI client that raises exception
         openai_client = Mock()
         openai_client.models.list.side_effect = Exception("API unavailable")
@@ -94,7 +94,8 @@ class TestAPIHealthMonitor:
 
         assert result.service == "openai"
         assert result.status == "unhealthy"
-        assert "API unavailable" in result.error
+        assert "Exception" in result.error
+        assert "API unavailable" not in result.error
         assert "error_type" in result.details
 
     @pytest.mark.asyncio

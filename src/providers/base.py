@@ -31,6 +31,8 @@ def model_ids_from_response(response: Any) -> list[str]:
 
 async def probe_models(client: Any, timeout_s: float) -> "ProbeResult":
     """List models with one bounded timeout and return a reachability result."""
+    from src.error_handling import provider_error_summary  # noqa: PLC0415 - avoids a cycle
+
     started_at = time.monotonic()
     try:
         response = await asyncio.wait_for(client.models.list(), timeout=timeout_s)
@@ -38,7 +40,7 @@ async def probe_models(client: Any, timeout_s: float) -> "ProbeResult":
         latency_ms = (time.monotonic() - started_at) * 1000
         return ProbeResult(
             ok=False,
-            detail=f"{type(exc).__name__}: {exc}",
+            detail=provider_error_summary(exc),
             latency_ms=round(latency_ms, 1),
         )
 
