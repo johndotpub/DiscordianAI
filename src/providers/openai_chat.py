@@ -219,7 +219,6 @@ class ChatCompletionsProvider:
         input_tokens: int | None = None,
         output_tokens: int | None = None,
         context_window: int | None = None,
-        reasoning_effort: str | None = None,
         logger: logging.Logger | None = None,
         images: Sequence[ImagePayload] | None = None,
     ) -> CompletionRequest:
@@ -234,9 +233,7 @@ class ChatCompletionsProvider:
             input_tokens=config.input_tokens if input_tokens is None else input_tokens,
             output_tokens=config.output_tokens if output_tokens is None else output_tokens,
             context_window=(config.context_window if context_window is None else context_window),
-            reasoning_effort=(
-                config.reasoning_effort if reasoning_effort is None else reasoning_effort
-            ),
+            reasoning_effort=config.reasoning_effort,
             logger=logger or self._logger,
             images=images,
             vision_token_estimate=config.vision_token_estimate,

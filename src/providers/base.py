@@ -12,6 +12,8 @@ from dataclasses import dataclass, field
 import time
 from typing import Any, Protocol
 
+from src.error_handling import classify_error, provider_error_summary
+
 
 def object_field(value: Any, name: str, default: Any = None) -> Any:
     """Read a field from an SDK object or a plain mapping."""
@@ -31,11 +33,6 @@ def model_ids_from_response(response: Any) -> list[str]:
 
 async def probe_models(client: Any, timeout_s: float) -> "ProbeResult":
     """List models with one bounded timeout and return a reachability result."""
-    from src.error_handling import (  # noqa: PLC0415 - avoids a cycle
-        classify_error,
-        provider_error_summary,
-    )
-
     started_at = time.monotonic()
     try:
         response = await asyncio.wait_for(client.models.list(), timeout=timeout_s)
