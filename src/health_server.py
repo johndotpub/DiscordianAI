@@ -411,11 +411,11 @@ class HealthServer:
             return
         except OSError as exc:
             await self._cleanup_failed_start(runner)
-            self._disable(str(exc) or type(exc).__name__)
+            self._disable(exc.strerror or type(exc).__name__)
             return
         except Exception as exc:  # noqa: BLE001 — a failed endpoint must not stop the bot
             await self._cleanup_failed_start(runner)
-            self._disable(str(exc) or type(exc).__name__)
+            self._disable(type(exc).__name__)
             return
 
         if not runner.addresses:

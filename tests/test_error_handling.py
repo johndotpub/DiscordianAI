@@ -11,6 +11,7 @@ This test suite covers:
 """
 
 from dataclasses import asdict
+import logging
 import time
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -558,9 +559,29 @@ class TestSafeDiscordSend:
             )
 
         assert result is False
-        mock_logger.exception.assert_called_once()
+        mock_logger.exception.assert_not_called()
+        assert "Failed to send Discord message" in mock_logger.error.call_args.args[0]
         assert mock_channel.send.call_count == 2  # Should retry
         sleep.assert_awaited_once()
+
+    async def test_safe_discord_send_failure_logs_no_exception_text(self, caplog):
+        """The failed-send log names the class and type, never the raw exception text."""
+        marker = "send-secret-canary"
+        mock_channel = AsyncMock()
+        mock_channel.send.side_effect = RuntimeError(marker)
+        logger = logging.getLogger("test.safe-send-leak")
+
+        with (
+            patch("src.error_handling.asyncio.sleep", AsyncMock()),
+            caplog.at_level(logging.ERROR, logger=logger.name),
+        ):
+            result = await safe_discord_send(mock_channel, "Test message", logger, max_retries=1)
+
+        assert result is False
+        assert caplog.records
+        assert marker not in caplog.text, "raw exception text reached a log record"
+        assert "RuntimeError" in caplog.text
+        assert "unknown" in caplog.text
 
     async def test_safe_discord_send_retry_success(self):
         """Test message sending succeeds after retry."""

@@ -1074,8 +1074,11 @@ async def safe_discord_send(
 
     try:
         await retry_with_backoff(_send_once, _discord_retry_config(max_retries), logger)
-    except Exception as exc:
-        logger.exception("Failed to send Discord message after retries")
+    except Exception as exc:  # noqa: BLE001 - a failed notice must not raise into the handler
+        logger.error(  # noqa: TRY400 - a classified summary replaces the traceback
+            "Failed to send Discord message after retries (%s)",
+            provider_error_summary(exc),
+        )
         error_tracker.record_error(classify_error(exc), {"channel": str(channel)})
         return False
     return True

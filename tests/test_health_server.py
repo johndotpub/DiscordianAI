@@ -249,7 +249,7 @@ async def test_health_server_startup_failure_disables_without_killing_bot(caplog
     deps = _mock_deps()
     fake_runner = FakeAppRunner()
     fake_site = FakeSite()
-    fake_site.start_error = OSError("address already in use")
+    fake_site.start_error = OSError(98, "address already in use")
 
     with (
         patch("src.health_server.web.AppRunner", return_value=fake_runner),

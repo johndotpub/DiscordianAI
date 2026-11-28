@@ -188,20 +188,23 @@ async def test_startup_system_exit_disables_the_endpoint_without_raising():
 
 
 @pytest.mark.asyncio
-async def test_startup_exception_disables_the_endpoint_without_raising():
-    """An unexpected startup exception is contained and reported as the reason."""
+async def test_startup_exception_logs_only_the_class(caplog):
+    """An unexpected startup exception is contained and its text is not logged."""
+    marker = "health-startup-secret-canary"
     deps = _deps()
     fake_runner = FakeAppRunner()
     fake_site = FakeSite()
-    fake_site.start_error = RuntimeError("startup exploded")
+    fake_site.start_error = RuntimeError(marker)
 
     with _patch_server(fake_runner, fake_site):
         server = HealthServer(deps, port=0)
-        await server.start()
+        with caplog.at_level(logging.ERROR, logger="src.health_server"):
+            await server.start()
 
-    assert server._disabled_reason == "startup exploded"
+    assert server._disabled_reason == "RuntimeError"
     assert server._task is None
     assert fake_runner.cleanup_calls == 1
+    assert marker not in caplog.text, "raw exception text reached a log record"
     assert deps["bot"].is_ready() is True
     assert deps["bot"].close.call_count == 0
 
