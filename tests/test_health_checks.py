@@ -7,13 +7,14 @@ This test suite covers:
 - Configuration validation integration
 """
 
+from dataclasses import replace
 from datetime import UTC, datetime
 import logging
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from src.health_checks import APIHealthMonitor, HealthCheckResult
+from src.health_checks import PROVIDER_HEALTH_SPECS, APIHealthMonitor, HealthCheckResult
 from src.providers.base import ProbeResult
 from src.providers.openai_chat import ChatCompletionsProvider
 
@@ -250,6 +251,31 @@ class TestAPIHealthMonitor:
         assert "latency_ms=" in lines[0]
         assert "error_type=" in lines[0]
         assert "private text" not in lines[0]
+
+
+@pytest.mark.asyncio
+async def test_unexpected_check_failure_does_not_echo_the_exception_text(monkeypatch):
+    """An unexpected checker failure is reported by type, never by raw text."""
+    marker = "PROVIDER-CHECK-BODY-MARKER-1357"
+
+    def boom(_client):
+        raise RuntimeError(marker)
+
+    spec = replace(
+        PROVIDER_HEALTH_SPECS["openai"],
+        model_key="GPT_MODEL",
+        default_model="gpt-5-mini",
+        model_validator=lambda _model: True,
+        adapter=boom,
+    )
+    monkeypatch.setitem(PROVIDER_HEALTH_SPECS, "openai", spec)
+
+    result = await APIHealthMonitor().check_openai_health(Mock(), {"GPT_MODEL": "gpt-5-mini"})
+
+    assert result.status == "unhealthy"
+    assert "RuntimeError" in result.error
+    assert marker not in result.error
+    assert marker not in str(result.details)
 
 
 @pytest.mark.asyncio
