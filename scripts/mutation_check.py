@@ -279,8 +279,10 @@ MUTATIONS = [
         name="neutralize-only-first-scheme",
         path="src/message_splitter.py",
         test="tests/test_code_protection.py",
-        old="        position = scheme_end\n",
-        new="        position = len(text)\n",
+        old="    text = _SCHEME_SEPARATOR_PATTERN.sub(_BREAK_AFTER_MATCH, text)\n",
+        new=(
+            "    text = _SCHEME_SEPARATOR_PATTERN.sub(_BREAK_AFTER_MATCH, text, count=1)\n"
+        ),
     ),
     Mutation(
         name="sanitizer-keeps-link-syntax",
@@ -293,21 +295,7 @@ MUTATIONS = [
         name="sanitizer-keeps-url-scheme",
         path="src/message_splitter.py",
         test="tests/test_code_protection.py",
-        old=(
-            "    pieces: list[str] = []\n"
-            "    position = 0\n"
-            "    while True:\n"
-            '        scheme = text.find("://", position)\n'
-            "        if scheme < 0:\n"
-            "            pieces.append(text[position:])\n"
-            "            break\n"
-            "        scheme_end = scheme + 3\n"
-            "        pieces.append(text[position:scheme_end])\n"
-            "        if not text.startswith(_ZERO_WIDTH_SPACE, scheme_end):\n"
-            "            pieces.append(_ZERO_WIDTH_SPACE)\n"
-            "        position = scheme_end\n"
-            '    text = "".join(pieces)\n'
-        ),
+        old="    text = _SCHEME_SEPARATOR_PATTERN.sub(_BREAK_AFTER_MATCH, text)\n",
         new="",
     ),
     Mutation(

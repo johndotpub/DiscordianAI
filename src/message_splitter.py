@@ -38,6 +38,13 @@ _URL_TRAILING_PUNCTUATION = ".,;:!?)]}'\""
 _CONTINUED_FOOTER = "🌐 Web search results (continued)"
 TRUNCATION_NOTICE = "✂️ The answer was cut off at the length limit."
 _ZERO_WIDTH_SPACE = "\u200b"
+_REFERENCE_DEFINITION_PATTERN = re.compile(
+    r"\][:](?!\u200b)(?=[ \t]*(?:[</]|[^\s()\[\]<>]*[:/.]))"
+)
+_WWW_ADDRESS_PATTERN = re.compile(r"(?i)(?<![^\W_]|[.\-\u200b])www\.(?=[^\W_])")
+_SCHEME_SEPARATOR_PATTERN = re.compile(r"://(?!\u200b)")
+_ANGLE_SCHEME_PATTERN = re.compile(r"<(?=(?:[^\W_]|[+.\-])+://)")
+_BREAK_AFTER_MATCH = "\\g<0>" + _ZERO_WIDTH_SPACE
 _FULL_BYTE_RANGE = Range((0, 0), (0xFFFFFFFF, 0xFFFFFFFF), 0, 0xFFFFFFFF)
 _UTF8_ONE_BYTE_LIMIT = 0x80
 _UTF8_TWO_BYTE_LIMIT = 0x800
@@ -653,110 +660,19 @@ def _allowed_markdown_link_spans(text: str, allowed_urls: set[str]) -> list[_Lin
             position = marker + 2
 
 
-def _break_reference_definitions(text: str) -> str:
-    """Break definition syntax with an invisible separator, never a deletion.
-
-    Discord has no reference-style links, so a line such as
-    ``[label]: destination`` is ordinary text. The URL in it is neutralised by
-    the catch-all pass; this pass additionally stops a CommonMark renderer from
-    resolving the label against the same line.
-    """
-    pieces: list[str] = []
-    position = 0
-    while True:
-        marker = text.find("]:", position)
-        if marker < 0:
-            pieces.append(text[position:])
-            return "".join(pieces)
-        cursor = marker + 2
-        while cursor < len(text) and text[cursor] in " \t":
-            cursor += 1
-        destination = False
-        if cursor < len(text):
-            if text[cursor] in "</":
-                destination = True
-            else:
-                end = cursor
-                while end < len(text) and not text[end].isspace() and text[end] not in "()[]<>":
-                    end += 1
-                token = text[cursor:end]
-                destination = any(character in token for character in ":/.")
-        pieces.append(text[position : marker + 2])
-        if destination and not text.startswith(_ZERO_WIDTH_SPACE, marker + 2):
-            pieces.append(_ZERO_WIDTH_SPACE)
-        pieces.append(text[marker + 2 : cursor])
-        position = cursor
-
-
-def _neutralize_www(text: str) -> str:
-    """Break a bare ``www.`` web address while leaving longer words intact.
-
-    The break is added only when ``www.`` starts a web address: the preceding
-    character is not a letter, digit, dot, hyphen, or an existing zero-width
-    break, and a letter or digit follows the dot.
-    """
-    pieces: list[str] = []
-    position = 0
-    lowered = text.lower()
-    while True:
-        start = lowered.find("www.", position)
-        if start < 0:
-            pieces.append(text[position:])
-            return "".join(pieces)
-        host_start = start + len("www.")
-        previous = text[start - 1 : start]
-        begins_address = not (previous.isalnum() or previous in {".", "-", _ZERO_WIDTH_SPACE})
-        has_host = host_start < len(text) and text[host_start].isalnum()
-        pieces.append(text[position:host_start])
-        if begins_address and has_host:
-            pieces.append(_ZERO_WIDTH_SPACE)
-        position = host_start
-
-
 def _neutralize_plain(text: str) -> str:
-    """Apply the parse-independent catch-all passes to ordinary text."""
+    """Apply the parse-independent catch-all passes to ordinary text.
+
+    The passes break ``](``, definition-shaped ``]:`` destinations, every
+    ``://``, a bare ``www.`` address, and ``<`` before a scheme. They run on
+    the whole string without a fixed-point loop, so a construct the parser
+    misses cannot leave a live link.
+    """
     text = text.replace("](", f"]{_ZERO_WIDTH_SPACE}(")
-    text = _break_reference_definitions(text)
-
-    pieces: list[str] = []
-    position = 0
-    while True:
-        scheme = text.find("://", position)
-        if scheme < 0:
-            pieces.append(text[position:])
-            break
-        scheme_end = scheme + 3
-        pieces.append(text[position:scheme_end])
-        if not text.startswith(_ZERO_WIDTH_SPACE, scheme_end):
-            pieces.append(_ZERO_WIDTH_SPACE)
-        position = scheme_end
-    text = "".join(pieces)
-    text = _neutralize_www(text)
-
-    pieces = []
-    last = 0
-    position = 0
-    while True:
-        angle = text.find("<", position)
-        if angle < 0:
-            break
-        cursor = angle + 1
-        scheme_end = cursor
-        while scheme_end < len(text) and (text[scheme_end].isalnum() or text[scheme_end] in "+.-"):
-            scheme_end += 1
-        if (
-            scheme_end > cursor
-            and text.startswith("://", scheme_end)
-            and not text.startswith(_ZERO_WIDTH_SPACE, cursor)
-        ):
-            pieces.append(text[last:cursor])
-            pieces.append(_ZERO_WIDTH_SPACE)
-            last = cursor
-            position = cursor + 1
-        else:
-            position = angle + 1
-    pieces.append(text[last:])
-    return "".join(pieces)
+    text = _REFERENCE_DEFINITION_PATTERN.sub(_BREAK_AFTER_MATCH, text)
+    text = _SCHEME_SEPARATOR_PATTERN.sub(_BREAK_AFTER_MATCH, text)
+    text = _WWW_ADDRESS_PATTERN.sub(_BREAK_AFTER_MATCH, text)
+    return _ANGLE_SCHEME_PATTERN.sub(_BREAK_AFTER_MATCH, text)
 
 
 def _neutralize_address(address: str) -> str:

@@ -370,6 +370,13 @@ def test_bare_www_address_is_neutralised() -> None:
     assert "www.example.com" not in sanitized
 
 
+def test_dotted_capital_i_before_www_does_not_shift_the_break() -> None:
+    """A case-folding expansion must not move the www address."""
+    assert sanitize_for_discord("\u0130 www.example.com") == (
+        "\u0130 www." + ZERO_WIDTH_SPACE + "example.com"
+    )
+
+
 def test_bare_www_inside_trusted_citation_is_unchanged() -> None:
     """A trusted citation URL is exempt from www neutralisation."""
     url = "https://www.example.com"
