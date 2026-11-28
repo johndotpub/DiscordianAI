@@ -74,7 +74,7 @@ class BaselineFailure(RuntimeError):
     """The unmutated copy did not pass the selected tests."""
 
 
-_FAILED_TEST = re.compile(r"\b[1-9]\d* failed\b")
+_FAILED_TEST = re.compile(r"^(?:FAILED )|\b[1-9]\d* failed\b", flags=re.MULTILINE)
 
 
 MUTATIONS = [

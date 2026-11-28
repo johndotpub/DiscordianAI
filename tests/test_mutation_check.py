@@ -137,6 +137,35 @@ def test_a_failing_baseline_aborts_before_any_mutation(checker, tmp_path):
     assert (workspace / "src" / "sample.py").read_text(encoding="utf-8") == "VALUE = 1\n"
 
 
+_FAILED_RUN_OUTPUT = """\
+F
+=================================== FAILURES ===================================
+__________________________________ test_fails __________________________________
+
+    def test_fails():
+>       assert 1 == 2
+E       assert 1 == 2
+
+.probe/test_failing_probe.py:2: AssertionError
+=========================== short test summary info ============================
+FAILED .probe/test_failing_probe.py::test_fails - assert 1 == 2
+!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!
+"""
+
+
+def test_short_summary_failed_line_kills_the_mutant(checker, tmp_path):
+    """A quiet pytest run suppresses the count but still names each failed test."""
+    assert "1 failed" not in _FAILED_RUN_OUTPUT
+    results = _run_one(
+        checker,
+        tmp_path,
+        checker.TestRun(1, "FAILED .probe/test_failing_probe.py::test_fails", _FAILED_RUN_OUTPUT),
+    )
+
+    assert results[0].status == "KILLED"
+    assert checker._failure_exit_code(results) == 0
+
+
 @pytest.mark.parametrize(
     "case",
     [
