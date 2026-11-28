@@ -85,21 +85,14 @@ broke it, and each break is a user-visible bug.
 
 - **One parser decides what is code, and each chunk is sanitised after splitting.**
   The sanitiser and the splitter both call `message_splitter._filtered_code_regions()`;
-  the public `protected_code_regions()` wraps it for callers that need the spans. It is
-  built on `tree-sitter`/`tree-sitter-markdown` and keeps only the conservative subset
-  (closed exact three-backtick fence whose opener and closer Discord's sequential
-  triple-run pairing matches, and the text contains no other unmatched triple-backtick
-  run, or a closed inline span whose opener and closer are not backslash-escaped, with one
-  backtick run length and the next sequential Discord pair). The splitter also keeps a
-  split-only Discord pairing (`_discord_fence_spans()`) to place chunk boundaries when the
-  filter protects no fence; those extra spans never suppress sanitisation. Outside the
-  protected regions the parser rewrite is followed by parse-independent passes that break
-  every `](`, neutralise every `://`, and separate `<` from a scheme. Every final chunk is
-  sanitised again, so a split cannot turn protected text into a live link, and no line is
-  ever deleted. *Why:* two hand-written code detectors disagreed and leaked links or
-  froze on long backtick runs. *Consequence:* a live link, content loss, or an event-loop
-  stall. *Check:* `tests/test_code_protection.py`, including the fixed thousand-case
-  differential corpus and the 64,000-character complexity guard.
+  the public `protected_code_regions()` wraps it. It is built on
+  `tree-sitter`/`tree-sitter-markdown` and protects only an unambiguous closed fence or
+  inline span; every other shape is ordinary text, and every final chunk is sanitised
+  again after splitting. *Why:* two hand-written code detectors disagreed and leaked
+  links or froze on long backtick runs. *Consequence:* a live link, content loss, or an
+  event-loop stall. *Check:* `tests/test_code_protection.py`, including the fixed
+  thousand-case differential corpus and the 64,000-character complexity guard. The full
+  rule is in `docs/MessageSplitting.md`.
 
 - **The breaker wraps the retry.** Every chat-completion call goes through
   `get_circuit_breaker(provider).call(retry_with_backoff, ...)`. The breaker wraps the whole
@@ -342,12 +335,9 @@ tox -e py312
   must enforce the same rule externally. Two live gateway sessions for one token duplicate
   every reply. The Python process itself does not lock the token.
 - **Log rotation uses the shipped fragment.** `contrib/logrotate/discordianai` rotates a
-  supervisor-owned `bot.log` with `copytruncate`, because the bot does not reopen a log file
-  it never opened. Install it and replace the placeholder path and the `su USER GROUP`
-  placeholders; the `su` line is required when the log's parent directory is world-writable
-  or group-writable by a group other than root. `size` is checked when logrotate runs, so
-  the live file is about 100 MB plus the growth since the previous check, and
-  `delaycompress` leaves the newest rotation uncompressed.
+  supervisor-owned `bot.log` with `copytruncate`; install it and replace the path and the
+  `su USER GROUP` placeholders. The `su` line is required when the log's parent directory
+  is world-writable or group-writable by a group other than root. Check: `docs/Daemon.md`.
 - **The supervisor owns stderr.** Logs go to stderr (`LOG_FILE` is ignored). The shipped
   systemd unit appends stdout/stderr to `bot.log`; Docker captures both streams. Use one
   owner for redirection so lines are neither duplicated nor lost.

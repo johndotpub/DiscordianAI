@@ -215,13 +215,12 @@ A user-caused request error (400, 409, 413, 422, and other deterministic
 client errors) means the provider received and rejected this request. It is
 neutral for the breaker: a half-open probe is released, but no failure or
 success is stamped and no counter moves. Configuration errors (401, 403, 404,
-and a 400 whose structured error names the model: type or code
-`invalid_model` or `model_not_found`, `param` equal to `model`, or a message
-that combines `model` with `is not supported`, `not found`, or `does not
-exist`) are not neutral, because a revoked key or retired model fails every
-call; they count as failures so `/health` reports the provider degraded or
-unhealthy. Timeouts, connection failures, 408, 429, and 5xx still
-count. One user's bad request still cannot open the breaker or turn health red.
+and a 400 that names the model, as defined in
+[API-CONTRACT.md](API-CONTRACT.md#perplexity)) are not neutral, because a
+revoked key or retired model fails every call; they count as failures so
+`/health` reports the provider degraded or unhealthy. Timeouts, connection
+failures, 408, 429, and 5xx still count. One user's bad request still cannot
+open the breaker or turn health red.
 
 The health server publishes each breaker's state through
 `get_circuit_breaker_states()`.
@@ -309,23 +308,15 @@ a 90-second overall deadline stops retries even when attempts remain.
 ### 7. Parser-Backed Code Regions
 
 `src/message_splitter.py` uses `tree-sitter` and `tree-sitter-markdown` as runtime
-dependencies. The block grammar finds fenced code, and each inline node is reparsed with
-the inline grammar to find code spans, links, images, and autolinks. The sanitiser and the
-splitter both call the conservative filter `_filtered_code_regions()`; the public
-`protected_code_regions()` is its wrapper. Only a closed fence with exact three-backtick
-markers whose opener and closer are the next sequential Discord triple-run pair, with no
-stray triple run inside or outside it, or a closed inline span whose opener and closer are
-not backslash-escaped in a text that uses one backtick run length and the next sequential
-Discord pair and whose content has no emphasis, strikethrough, spoiler, or scheme-qualified
-link syntax, is protected. Delimiter-dense text skips the inline grammar and relies on the
-catch-all passes. Sanitisation then rewrites parser spans outside those regions and applies
-parse-independent catch-all passes; splitting closes and reopens a fence and sanitises
-every final chunk again. Nested link labels render only 100 levels deep and then become
-ordinary text, so adversarial nesting cannot exhaust the stack. A lone UTF-16 surrogate is
-replaced before parsing so it cannot abort an encode. The splitter also keeps a split-only Discord pairing
-(`_discord_fence_spans()`) to place chunk boundaries when the filter protects no fence;
-those extra spans never suppress sanitisation. The routing package keeps a separate masker
-because its contract is to remove code-shaped cues before a route decision.
+dependencies. The sanitiser and the splitter both call the conservative filter
+`_filtered_code_regions()`; the public `protected_code_regions()` is its wrapper. Only an
+unambiguous closed fence or inline span is protected; every other shape is ordinary text.
+Sanitisation rewrites parser spans outside those regions and applies parse-independent
+catch-all passes, and every final chunk is sanitised again after splitting. The routing
+package keeps a separate masker because its contract is to remove code-shaped cues before a
+route decision. The complete rule, including the split-only Discord pairing and the
+defensive limits, is in
+[MessageSplitting.md](MessageSplitting.md#link-and-code-protection).
 
 ## 🔐 Security Architecture
 

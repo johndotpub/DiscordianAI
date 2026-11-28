@@ -270,9 +270,9 @@ questions from stale weights and cannot tell you it did so.
 
 ### Routing decision logs
 
-Each hybrid decision logs one content-free line. The console format is
-`<iso timestamp> [level    ] <event> [<logger>] [channel_id=... guild_id=... user_id=...]`;
-the context fields appear when the logger adapter supplied them. Grep for the event text.
+Each hybrid decision logs one content-free line; the console format and log destinations
+are described in [Setup.md](Setup.md#check-logs). The context fields appear when the
+logger adapter supplied them. Grep for the event text.
 
 ```
 2026-11-23T17:04:06Z [info     ] Routing decision: {'route': 'web', 'service': 'perplexity', 'router_id': 'gate', 'reasons': 'bearing:topic.volatile,bearing:time.deixis', 'latency_ms': 0.14} [discordianai.bot]

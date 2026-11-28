@@ -56,7 +56,7 @@ DiscordianAI checks that each configured provider has a key. The Perplexity key 
 | OpenAI-compatible | Presence only: any non-empty key is accepted, the shape is not checked, and the provider rejects a wrong key at request time | `sk-abc123...` or an Ollama Cloud key |
 | Perplexity | `pplx-` followed by at least 20 letters, digits, `-` or `_` | `pplx-xyz789...` |
 
-A blank key disables that provider, and a whitespace-only value counts as blank in both the config file and the environment. A provider counts as configured when its key is non-empty, or when its base URL or model is set in the file or environment. A configured provider without a key stops startup even when the other provider has a key; to run only one provider, leave the other provider at its defaults or set its key blank. Any non-empty OpenAI-compatible key is accepted because the configured provider decides what a valid key looks like; a wrong key is rejected by the provider at request time.
+A blank key disables that provider, and a whitespace-only value counts as blank in both the config file and the environment. A provider counts as configured when its key is non-empty, or when its base URL or model is set in the file or environment. A configured provider without a key stops startup even when the other provider has a key; to run only one provider, leave the other provider at its defaults or set its key blank.
 
 ### Key Rotation
 
@@ -136,31 +136,14 @@ RetryConfig(
 - **Inbound text is mostly not sanitized.** For guild messages the bot removes mention tokens (`<@id>`, `<@!id>`, `<@&id>`) from the message body and trims the result before the request; DMs are left unchanged. The bot does not strip instructions, links, or markdown.
 - **Outbound text is neutralised.** Messages longer than Discord's 2000-character limit are
   split, and every final chunk is sanitised for mentions and links after splitting. The
-  sanitiser and splitter both call the `tree-sitter-markdown` filter
-  `_filtered_code_regions()`; the public `protected_code_regions()` is its wrapper. It
-  protects only a closed fence opened and closed by exactly three backticks when Discord
-  would also end that fence at the same place and the text contains no other unmatched
-  triple-backtick run, or a closed inline code span whose opener
-  and closer are not backslash-escaped when the text uses one backtick run length and the
-  span carries no emphasis, strikethrough, spoiler, or scheme-qualified link syntax. A stray
-  triple-backtick run between a fence's opener and closer, or any pairing mismatch, makes
-  the whole text ordinary. Tilde fences, four-or-more-backtick fences, indented blocks,
-  unclosed fences, and mixed backtick runs protect nothing. Outside those regions
-  parser-reported links, images, and autolinks become label text or a neutralised URL, then
-  catch-all passes break every `](`, insert a zero-width space after every `://`, and
-  separate `<` from a following scheme. Definition-shaped lines are kept as ordinary text
-  with an invisible separator, never deleted; a trusted citation URL is left clickable.
-  Only that citation's own destination is exempt, so title text and any second link after
-  it are scanned as ordinary text. Mentions are neutralised everywhere, including inside
-  code. A message with more than 2,048 emphasis, strikethrough, or spoiler marker characters
-  skips the inline grammar and is sanitised by the catch-all passes, which keeps a
-  delimiter-dense answer from stalling delivery. Nested link labels are rendered only 100
-  levels deep; deeper labels become ordinary text instead of raising `RecursionError`. A
-  lone UTF-16 surrogate is replaced with `?` before parsing so an unencodable character
-  cannot abort the whole answer. The splitter additionally
-  keeps a split-only Discord pairing for chunk boundaries when the filter protects no
-  fence; those spans never suppress sanitisation. These controls apply to outbound text
-  only.
+  sanitiser and splitter share one conservative `tree-sitter-markdown` region function,
+  `_filtered_code_regions()` (public wrapper `protected_code_regions()`); only a closed,
+  unambiguous fence or inline span is protected, and every other shape is ordinary text.
+  Outside protected regions links become label text or a neutralised URL, every `](` and
+  `://` is broken, and no line is deleted. Mentions are neutralised everywhere, including
+  inside code. The full rule and its defensive limits are in
+  [MessageSplitting.md](MessageSplitting.md#link-and-code-protection). These controls apply
+  to outbound text only.
 - **Discord does not moderate bot messages.** Server AutoMod or channel permissions can restrict what users send, but the bot's own replies are not passed through Discord's moderation.
 - **URLs are opened by provider tools.** User-supplied URLs are passed to the provider's native search and fetch tools. The bot does not fetch page content itself.
 

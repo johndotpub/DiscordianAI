@@ -41,7 +41,7 @@ OpenAI remains supported by setting all three of `OPENAI_API_URL`, `GPT_MODEL`, 
 - **`PERPLEXITY_OUTPUT_TOKENS`**: Maximum Perplexity output tokens per response, sent as `max_output_tokens` to the Agent API *(default: the value of `OUTPUT_TOKENS`)*
 - **`PERPLEXITY_INPUT_TOKENS`**: Prompt budget for the Perplexity Sonar path only *(default: 111000)*. It leaves room for `PERPLEXITY_OUTPUT_TOKENS` and the fixed `fetch_url` instruction suffix inside the Sonar context window.
 - **`CONTEXT_WINDOW`**: Total chat-provider context window size *(default: 1000000)*. The default chat model's window is 1,000,000 tokens, so this value may be set that high; it feeds the prompt budget and truncation, not an API usage limit.
-- **`PERPLEXITY_CONTEXT_WINDOW`**: Total Perplexity Sonar context window *(default: 128000)*. The figure comes from the former Sonar model page, which documented a 128K-token window; the Agent API models page publishes no context figure, so 128K is unverified there. The Perplexity path uses this value instead of the larger chat-provider window.
+- **`PERPLEXITY_CONTEXT_WINDOW`**: Total Perplexity Sonar context window *(default: 128000)*. The Perplexity path uses this value instead of the larger chat-provider window; the vendor citation for the figure is in [API-CONTRACT.md](API-CONTRACT.md#perplexity).
 - **`SYSTEM_MESSAGE`**: System prompt for AI personality *(default: "You are a helpful assistant.")*
 
 `OUTPUT_TOKENS` and `PERPLEXITY_OUTPUT_TOKENS` mean different things. The chat
@@ -74,9 +74,9 @@ rejected before the bot connects.
 
 The chat and Perplexity paths have different windows. Chat requests use `INPUT_TOKENS` and
 `CONTEXT_WINDOW`; Perplexity requests use `PERPLEXITY_INPUT_TOKENS` and
-`PERPLEXITY_CONTEXT_WINDOW` because the former Sonar model page documented a 128K-token
-context length (the Agent API models page publishes no figure) rather than the chat model's
-1,000,000. When the operator lowers the shared `INPUT_TOKENS` or
+`PERPLEXITY_CONTEXT_WINDOW`, a 128K-token window rather than the chat model's 1,000,000.
+
+When the operator lowers the shared `INPUT_TOKENS` or
 `CONTEXT_WINDOW` below the Perplexity value, the smaller chat value also applies to
 Perplexity prompts, so an existing budget keeps constraining the web path. The Perplexity
 prompt budget also reserves the fixed `fetch_url` instruction suffix before history is
@@ -151,11 +151,9 @@ A configured provider is `unhealthy` when its breaker is open and its recovery t
 elapsed, `degraded` when it is half-open or when a failure happened after its last success, and
 `healthy` otherwise. An open breaker past its recovery timeout is treated as recovering: it is
 reported healthy and does not make `/health` return 503, because the breaker would admit a probe
-on the next request. A configuration error (401, 403,
-404, or a 400 whose structured error names the model: type or code `invalid_model` or
-`model_not_found`, `param` equal to `model`, or a message that combines `model` with
-`is not supported`, `not found`, or `does not exist`) counts as a failure; a user-caused
-client error does not. A provider that has never been called is healthy: silence is not a failure. The payload still reports
+on the next request. A configuration error (401, 403, 404, or a 400 that names the model,
+as defined in [API-CONTRACT.md](API-CONTRACT.md#perplexity)) counts as a failure; a
+user-caused client error does not. A provider that has never been called is healthy: silence is not a failure. The payload still reports
 `last_success_age_seconds` and `last_success_stale` for diagnostics, but neither decides health.
 
 Readiness also requires a live Discord gateway connection. The health server starts before

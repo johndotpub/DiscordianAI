@@ -318,15 +318,11 @@ export PERPLEXITY_MODEL="perplexity/sonar"
   other deterministic client errors) is neutral: the provider answered, so the
   error releases a half-open probe but does not reset the failure count, stamp
   a success, or move any counter. Configuration errors — 401, 403, 404, and a
-  400 whose structured error names the model: type or code `invalid_model` or
-  `model_not_found`, `param` equal to `model`, or a message that combines
-  `model` with `is not supported`, `not found`, or `does not exist` — do count,
-  because every call with a bad key or retired model fails. 5xx, 429, and
-  timeouts also count.
+  400 that names the model, as defined in
+  [API-CONTRACT.md](API-CONTRACT.md#perplexity) — do count, because every call
+  with a bad key or retired model fails. 5xx, 429, and timeouts also count.
 - Perplexity prompts use `PERPLEXITY_INPUT_TOKENS` and
-  `PERPLEXITY_CONTEXT_WINDOW` because the former Sonar model page documented a
-  128K-token context window. The Agent API models page publishes no context
-  figure, so 128K is unverified there. The chat path keeps the larger
-  `INPUT_TOKENS` and `CONTEXT_WINDOW`. If the operator explicitly lowers
-  `INPUT_TOKENS` or `CONTEXT_WINDOW`, the smaller shared value also caps the
-  Perplexity prompt and window.
+  `PERPLEXITY_CONTEXT_WINDOW` (a 128K-token window), while the chat path keeps
+  the larger `INPUT_TOKENS` and `CONTEXT_WINDOW`. If the operator explicitly
+  lowers `INPUT_TOKENS` or `CONTEXT_WINDOW`, the smaller shared value also caps
+  the Perplexity prompt and window.

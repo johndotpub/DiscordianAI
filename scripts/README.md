@@ -30,10 +30,10 @@ against weakened coverage.
 .venv/bin/python scripts/mutation_check.py --only cache-key
 ```
 
-It requires a clean working tree for the mutation targets, then copies the checkout
-(without `.git`, virtual environments, caches, logs, local `.ini` files, or `.env`)
-into a scratch directory. Every mutation is written and tested there, so a killed or
-failed run cannot leave the real source corrupted.
+It requires a clean working tree for the mutation targets, then copies the tracked files
+(no `.git`, virtual environments, caches, logs, local `.ini` files, or `.env`) into a
+scratch directory. Every mutation is written and tested there, so a killed or failed run
+cannot leave the real source corrupted.
 
 ### `regen_golden.py`
 Check golden-behaviour fixtures for drift, or rewrite them with `--write` and
@@ -65,9 +65,8 @@ a bash test or the launcher.
 
 - Scripts that need provider credentials read them from the environment or from an
   explicit config path; none ships a private config name or a credential.
-- `mutation_check.py` copies the checkout to a scratch directory and mutates that copy,
-  so the working tree is never modified. `regen_golden.py --write` rewrites fixtures only
-  when explicitly asked. The other scripts are read-only.
+- `regen_golden.py --write` rewrites fixtures only when explicitly asked. The other
+  scripts are read-only.
 - Keep generated logs, local `.ini` files, and local state directories out of the
   repository; they are ignored by `.gitignore`.
 - Use the project virtual environment at `.venv` so the scripts import the same

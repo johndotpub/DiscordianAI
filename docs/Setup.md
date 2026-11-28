@@ -55,7 +55,8 @@ Get both API keys for intelligent automatic service selection:
 **Ollama Cloud API Key** (default OpenAI-compatible chat provider):
 - Sign in at [Ollama](https://ollama.com)
 - Create an API key in your account settings
-- Copy the key for `OPENAI_API_KEY`; it does not use OpenAI's `sk-` prefix. Any non-empty key is accepted for the configured provider, which rejects a wrong key at request time.
+- Copy the key for `OPENAI_API_KEY`; it does not use OpenAI's `sk-` prefix. See
+  [Security.md](Security.md) for the per-provider key check.
 
 **OpenAI API Key** (alternative chat provider):
 - Go to [OpenAI Platform](https://platform.openai.com/api-keys)
@@ -119,11 +120,10 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-The `discordian.sh` launcher also creates and populates `.venv/` on first run when no
-usable virtual environment exists, so this manual step is optional if you start the bot
-through the launcher.
-
-**Note**: This includes `httpx[http2]` for HTTP/2 connection pooling support. If HTTP/2 dependencies fail to install, the bot will gracefully fall back to HTTP/1.1. It also installs `tree-sitter` and `tree-sitter-markdown` for the shared output-sanitisation parser. `discord.py[voice]` installs PyNaCl and davey so a later voice feature can use them and the startup warning stays quiet; the bot does not use voice today. `tree-sitter` 0.27.0 ships CPython 3.12 wheels for manylinux x86_64 and aarch64 and for musllinux x86_64, but not musllinux aarch64; `tree-sitter-markdown` 0.5.4 ships wheels for all four. The manylinux-based `python:3.12-slim-bookworm` image needs no compiler; a musllinux aarch64 image would need one for `tree-sitter`.
+**Note**: This installs `httpx[http2]` for HTTP/2 connection pooling; if those dependencies
+fail to install, the bot falls back to HTTP/1.1. `discord.py[voice]` installs PyNaCl and
+davey for a later voice feature; the bot does not use voice today. The default
+`python:3.12-slim` image needs no compiler because the `tree-sitter` wheels cover it.
 
 ## Step 5: Running the Bot
 
@@ -211,7 +211,7 @@ supplied that context. For example:
 - **Consider Docker deployment** for isolation and scalability
 
 ### Monitoring & Maintenance
-- **Log rotation**: The bot writes to stderr and never opens `bot.log`; the launcher or supervisor owns the file. Install the shipped `contrib/logrotate/discordianai` fragment and replace its log path plus the `USER GROUP` placeholders on the `su` line as described in [Daemon.md](Daemon.md). The fragment rotates at 100 MB with `copytruncate`, keeps fifty generations, and leaves the newest rotation uncompressed (`delaycompress`). Container deployments use the compose file's bounded `json-file` driver (three files of 10 MB each) instead.
+- **Log rotation**: The bot writes to stderr and never opens `bot.log`; the launcher or supervisor owns the file. Install the shipped `contrib/logrotate/discordianai` fragment as described in [Daemon.md](Daemon.md).
 - **API usage tracking**: Monitor token consumption
 - **Error monitoring**: Set up alerts for critical errors
 - **Regular updates**: Keep dependencies updated for security

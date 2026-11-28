@@ -57,9 +57,8 @@ The live provider behaviour behind these checks is recorded in
 
 ## OpenAI-Compatible Provider
 
-- The output cap is sent as `max_tokens` on Ollama-compatible hosts (`ollama.com`,
-  `*.ollama.com`, `localhost`, `127.0.0.1`) and as `max_completion_tokens` on every
-  other OpenAI-compatible host, including `api.openai.com`.
+- The output-cap parameter follows the host; see the
+  [API contract](API-CONTRACT.md#openai-compatible-chat-provider).
 - `reasoning_effort` is sent from `REASONING_EFFORT` and is not validated
   against a local enum; valid values are model-defined.
 - That cap covers **visible output plus reasoning tokens**.
