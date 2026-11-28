@@ -111,15 +111,18 @@ def test_ci_runs_the_suite_against_declared_minimum_dependency_versions():
 
 
 def test_ci_wheel_job_imports_every_installed_src_module():
-    """The wheel smoke test must import src.bot, health_server, providers, and routing."""
+    """The wheel smoke test must import every installed src module from outside the checkout."""
     workflow = _load_yaml(CI_PATH)
     wheel_commands = _job_commands(workflow["jobs"]["wheel"])
 
+    assert "cd /tmp" in wheel_commands
     assert (
         "pkgutil.walk_packages" in wheel_commands
     ), "The wheel smoke job never imports the installed src modules"
     assert "importlib.import_module" in wheel_commands
-    assert "sys.exit(1)" in wheel_commands
+    assert (
+        "failures" not in wheel_commands
+    ), "The wheel import check collects failures instead of failing on the first broken import"
 
 
 def test_docker_workflow_has_qemu_pr_build_and_split_registry_pushes():
@@ -190,15 +193,14 @@ def test_docker_publish_waits_for_a_successful_ci_run():
     assert "gh run list" in commands
     assert "--workflow ci.yml" in commands
     assert '--commit "$GITHUB_SHA"' in commands
-    assert "--json status,conclusion" in commands
-    assert "--limit 5" in commands
-    assert "sleep 30" in commands
-    assert "conclusion" in commands
+    assert "--limit 1" in commands
+    assert "--json databaseId" in commands
+    assert 'gh run watch "$run_id" --exit-status' in commands
     assert "within 10 minutes" in commands
     assert "push the commit to main or develop" in commands
 
 
-def test_docker_wait_for_ci_distinguishes_no_run_from_a_long_run():
+def test_docker_wait_for_ci_bounds_only_the_no_run_wait():
     """Only a missing CI run has a ten-minute deadline; a started run may finish."""
     workflow = _load_yaml(DOCKER_PATH)
     commands = _job_commands(workflow["jobs"]["wait-for-ci"])
@@ -207,19 +209,16 @@ def test_docker_wait_for_ci_distinguishes_no_run_from_a_long_run():
         "no_run_deadline=$((SECONDS + 600))" in commands
     ), "wait-for-ci has no ten-minute deadline for a commit with no CI run"
 
-    no_run = commands.split('if [[ -z "$run" ]]; then', 1)
+    loop, watch = commands.split("done", 1)
+    assert 'while [[ -z "$run_id" ]]' in loop
+    no_run = loop.split('if [[ -z "$run_id" ]]; then', 1)
     assert len(no_run) == 2, "wait-for-ci has no branch for a missing CI run"
-    branches = no_run[1].split('elif [[ "$status" != "completed" ]]; then', 1)
     assert (
-        len(branches) == 2
-    ), "wait-for-ci has no distinct branch for a run that exists but has not completed"
-    assert (
-        "no_run_deadline" in branches[0]
+        "no_run_deadline" in no_run[1]
     ), "the missing-run branch does not enforce the ten-minute deadline"
 
-    pending = branches[1].split("elif ", 1)[0]
-    assert "600" not in pending, "the in-progress branch still applies the no-run deadline"
-    assert "deadline" not in pending, "the in-progress branch still applies the no-run deadline"
+    assert "gh run watch" in watch, "wait-for-ci never watches the run it found"
+    assert "--exit-status" in watch
 
 
 def test_docker_latest_tag_is_limited_to_main_and_version_tags():

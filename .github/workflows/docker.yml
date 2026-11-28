@@ -51,42 +51,23 @@ jobs:
     - name: Wait for a successful CI run on this commit
       run: |
         no_run_deadline=$((SECONDS + 600))
-        while true; do
-          runs="[]"
-          if ! runs=$(gh run list \
+        run_id=""
+        while [[ -z "$run_id" ]]; do
+          run_id=$(gh run list \
             --workflow ci.yml \
             --commit "$GITHUB_SHA" \
-            --json status,conclusion \
-            --limit 5); then
-            echo "::warning::gh run list failed for $GITHUB_SHA; treating the run list as empty"
-            runs="[]"
-          fi
-          run=""
-          if ! run=$(jq -c '.[0] // empty' <<< "$runs" 2>/dev/null); then
-            echo "::warning::Could not parse the CI run list for $GITHUB_SHA; treating it as empty"
-            run=""
-          fi
-          status=""
-          conclusion=""
-          if [[ -n "$run" ]]; then
-            status=$(jq -r '.status // ""' <<< "$run")
-            conclusion=$(jq -r '.conclusion // ""' <<< "$run")
-          fi
-          if [[ -z "$run" ]]; then
+            --limit 1 \
+            --json databaseId \
+            --jq '.[0].databaseId // empty' 2>/dev/null) || run_id=""
+          if [[ -z "$run_id" ]]; then
             if (( SECONDS >= no_run_deadline )); then
               echo "::error::No CI run for $GITHUB_SHA within 10 minutes; push the commit to main or develop (or open a pull request) so CI runs before tagging"
               exit 1
             fi
-          elif [[ "$status" != "completed" ]]; then
-            echo "::notice::CI run for $GITHUB_SHA is still '$status'; waiting"
-          elif [[ "$conclusion" == "success" ]]; then
-            exit 0
-          else
-            echo "::error::CI concluded with '$conclusion' for $GITHUB_SHA"
-            exit 1
+            sleep 30
           fi
-          sleep 30
         done
+        gh run watch "$run_id" --exit-status --interval 30
 
   # Build the same multi-platform image on pull requests without publishing it.
   build-pr:
