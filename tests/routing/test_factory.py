@@ -48,11 +48,8 @@ def test_environment_mode_is_honoured_when_config_omits_it(monkeypatch) -> None:
     assert "use ROUTER_MODE=clef" in str(excinfo.value)
 
 
-def test_clef_mode_without_a_key_falls_back_to_the_heuristic(monkeypatch) -> None:
+def test_clef_mode_without_a_key_falls_back_to_the_heuristic() -> None:
     """Clef never turns a missing key into a startup failure."""
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    monkeypatch.delenv("OLLAMA_API_KEY", raising=False)
-
     assert isinstance(build_router({"ROUTER_MODE": "clef"}), HeuristicRouter)
 
 

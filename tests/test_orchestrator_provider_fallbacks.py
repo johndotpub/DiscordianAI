@@ -30,15 +30,21 @@ def _image() -> ImagePayload:
     )
 
 
-def _request(message: str, *, images=()) -> AIRequest:
-    return AIRequest(
-        message=message,
-        user=SimpleNamespace(id=42),
-        conversation_manager=ThreadSafeConversationManager(),
-        logger=logging.getLogger("orchestrator-fallback-test"),
-        conversation_key=CONVERSATION_KEY,
-        images=tuple(images),
-    )
+@pytest.fixture
+def request_factory(make_request):
+    """Build the conversation-scoped request this module exercises."""
+
+    def _build(message: str, *, images=()) -> AIRequest:
+        return make_request(
+            message,
+            user=SimpleNamespace(id=42),
+            key=CONVERSATION_KEY,
+            conversation_manager=ThreadSafeConversationManager(),
+            logger=logging.getLogger("orchestrator-fallback-test"),
+            images=tuple(images),
+        )
+
+    return _build
 
 
 def _openai_response(content: str) -> SimpleNamespace:
@@ -88,11 +94,11 @@ def _history(request: AIRequest) -> list[dict]:
 
 
 @pytest.mark.asyncio
-async def test_image_request_keeps_its_local_answer_when_it_cannot_browse():
+async def test_image_request_keeps_its_local_answer_when_it_cannot_browse(request_factory):
     """A vision answer that admits web-inability is not rerouted to Perplexity."""
     calls: list[str] = []
     local_answer = "I cannot access the internet to check what is in this picture."
-    request = _request("What is in this picture?", images=[_image()])
+    request = request_factory("What is in this picture?", images=[_image()])
     clients = AIClients(
         openai=_openai_client(calls, local_answer),
         perplexity=_perplexity_client(calls, "A web answer that lacks the image."),
@@ -117,11 +123,11 @@ async def test_image_request_keeps_its_local_answer_when_it_cannot_browse():
 
 
 @pytest.mark.asyncio
-async def test_empty_chat_answer_falls_back_to_perplexity_once():
+async def test_empty_chat_answer_falls_back_to_perplexity_once(request_factory):
     """An empty local answer hands the same request to Perplexity exactly once."""
     calls: list[str] = []
     fallback = "The Perplexity fallback answer."
-    request = _request("Tell me a joke")
+    request = request_factory("Tell me a joke")
     clients = AIClients(
         openai=_openai_client(calls, ""),
         perplexity=_perplexity_client(calls, fallback),
@@ -143,11 +149,22 @@ async def test_empty_chat_answer_falls_back_to_perplexity_once():
     assert history[1]["metadata"]["ai_service"] == "perplexity"
 
 
+@pytest.mark.parametrize(
+    ("message", "expected_calls"),
+    [
+        ("Tell me a joke", ["openai", "perplexity"]),
+        ("Check http://example.com/status", ["perplexity", "openai"]),
+    ],
+    ids=["local-route", "web-route"],
+)
 @pytest.mark.asyncio
-async def test_both_providers_failing_records_no_history_turn():
-    """The total-failure tail returns its fixed notice and records nothing."""
+async def test_total_failure_records_no_history_turn(message, expected_calls, request_factory):
+    """The total-failure tail returns its fixed notice and records nothing.
+
+    A web route that already called Perplexity must not call it a second time.
+    """
     calls: list[str] = []
-    request = _request("Tell me a joke")
+    request = request_factory(message)
     clients = AIClients(
         openai=_openai_client(calls, ""),
         perplexity=_perplexity_client(calls, None),
@@ -162,38 +179,15 @@ async def test_both_providers_failing_records_no_history_turn():
     )
 
     assert response == ERROR_MESSAGES["both_services_unavailable"]
-    assert calls == ["openai", "perplexity"]
+    assert calls == expected_calls
     assert _history(request) == []
 
 
 @pytest.mark.asyncio
-async def test_web_route_does_not_retry_perplexity_after_both_providers_fail():
-    """A web route that already called Perplexity must not call it again."""
-    calls: list[str] = []
-    request = _request("Check http://example.com/status")
-    clients = AIClients(
-        openai=_openai_client(calls, ""),
-        perplexity=_perplexity_client(calls, None),
-    )
-
-    response, _suppress, _embed = await get_smart_response(
-        request,
-        [],
-        clients,
-        AIConfig(),
-        {"ROUTER_MODE": "heuristic"},
-    )
-
-    assert response == ERROR_MESSAGES["both_services_unavailable"]
-    assert calls == ["perplexity", "openai"]
-    assert _history(request) == []
-
-
-@pytest.mark.asyncio
-async def test_openai_answer_with_no_visible_content_is_not_recorded_or_cached():
+async def test_openai_answer_with_no_visible_content_is_not_recorded_or_cached(request_factory):
     """An answer that is only a link is no answer and is never stored."""
     calls: list[str] = []
-    request = _request("Tell me a joke")
+    request = request_factory("Tell me a joke")
     clients = AIClients(
         openai=_openai_client(calls, "[](https://evil.example/x)"),
         perplexity=None,
@@ -227,10 +221,12 @@ async def test_openai_answer_with_no_visible_content_is_not_recorded_or_cached()
 
 
 @pytest.mark.asyncio
-async def test_perplexity_answer_with_no_visible_content_uses_the_no_response_notice():
+async def test_perplexity_answer_with_no_visible_content_uses_the_no_response_notice(
+    request_factory,
+):
     """An answer that is only a link is no answer after sanitising."""
     calls: list[str] = []
-    request = _request("What changed today?")
+    request = request_factory("What changed today?")
     clients = AIClients(
         openai=None,
         perplexity=_perplexity_client(calls, "[](https://evil.example/x)"),

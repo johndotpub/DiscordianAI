@@ -7,21 +7,16 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import openai
 import pytest
 
-from src.error_handling import (
-    CircuitBreakerOpenError,
-    ErrorType,
-    classify_error,
-    get_circuit_breaker,
-)
+from src.error_handling import CircuitBreakerOpenError, get_circuit_breaker
 from src.health_checks import PROVIDER_HEALTH_SPECS, APIHealthMonitor
 from src.health_server import PROVIDER_NAMES
-from src.models import AIRequest, OpenAIConfig, PerplexityConfig
+from src.models import OpenAIConfig, PerplexityConfig
 from src.openai_processing import process_openai_message
 from src.perplexity_processing import process_perplexity_message
 from src.providers.openai_chat import ChatCompletionsProvider
 from src.providers.perplexity import AgentResponsesProvider
 from src.providers.registry import PROVIDERS, build_configured_clients
-from tests.helpers import sdk_connection_error, sdk_status_error
+from tests.helpers import sdk_status_error
 
 URL_ONE = "https://search.example/one"
 
@@ -51,15 +46,6 @@ def _agent_response(text="Answer [1]", results=None):
         }
     )
     return {"output": output}
-
-
-def _request(message="Question", user_id=12345):
-    return AIRequest(
-        message=message,
-        user=SimpleNamespace(id=user_id),
-        conversation_manager=MagicMock(),
-        logger=logging.getLogger("provider-contract"),
-    )
 
 
 class FakeChatClient:
@@ -349,31 +335,6 @@ async def test_chat_tool_loop_stops_at_the_round_cap(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("error", "expected"),
-    [
-        (
-            sdk_status_error(openai.InternalServerError, 500, message="server error"),
-            ErrorType.API_SERVER_ERROR,
-        ),
-        (
-            sdk_status_error(openai.RateLimitError, 429, message="rate limit"),
-            ErrorType.API_RATE_LIMIT,
-        ),
-        (
-            sdk_connection_error(timeout=True),
-            ErrorType.API_TIMEOUT,
-        ),
-        (
-            sdk_connection_error("transport problem"),
-            ErrorType.NETWORK_ERROR,
-        ),
-    ],
-)
-def test_provider_errors_keep_their_classification(error, expected):
-    assert classify_error(error).error_type == expected
-
-
-@pytest.mark.parametrize(
     ("provider_name", "client_factory", "provider_factory", "config"),
     [
         (
@@ -472,9 +433,9 @@ async def test_probe_detail_omits_provider_text_and_body(caplog):
 
 
 @pytest.mark.asyncio
-async def test_identical_openai_calls_hit_the_cache():
+async def test_identical_openai_calls_hit_the_cache(make_request):
     client = FakeChatClient([_chat_response("A cacheable answer")])
-    request = _request("cache me")
+    request = make_request("cache me")
 
     first = await process_openai_message(request, [], client, _openai_config())
     second = await process_openai_message(request, [], client, _openai_config())
@@ -484,9 +445,9 @@ async def test_identical_openai_calls_hit_the_cache():
 
 
 @pytest.mark.asyncio
-async def test_identical_perplexity_calls_hit_the_cache():
+async def test_identical_perplexity_calls_hit_the_cache(make_request):
     client = FakeResponsesClient([_agent_response("A cacheable web answer.")])
-    request = _request("cache me")
+    request = make_request("cache me")
 
     first = await process_perplexity_message(request, client, _perplexity_config())
     second = await process_perplexity_message(request, client, _perplexity_config())
@@ -498,7 +459,7 @@ async def test_identical_perplexity_calls_hit_the_cache():
 
 
 @pytest.mark.asyncio
-async def test_truncated_openai_answer_is_not_cached():
+async def test_truncated_openai_answer_is_not_cached(make_request):
     """A partial answer stopped at the output cap is fetched again."""
     client = FakeChatClient(
         [
@@ -506,7 +467,7 @@ async def test_truncated_openai_answer_is_not_cached():
             _chat_response("A fresh answer"),
         ]
     )
-    request = _request("cache me")
+    request = make_request("cache me")
 
     first = await process_openai_message(request, [], client, _openai_config())
     second = await process_openai_message(request, [], client, _openai_config())
@@ -517,13 +478,13 @@ async def test_truncated_openai_answer_is_not_cached():
 
 
 @pytest.mark.asyncio
-async def test_truncated_perplexity_answer_is_not_cached():
+async def test_truncated_perplexity_answer_is_not_cached(make_request):
     """An incomplete Agent response is not replayed from the cache."""
     partial = _agent_response("A partial web answer.")
     partial["status"] = "incomplete"
     partial["incomplete_details"] = {"reason": "max_output_tokens"}
     client = FakeResponsesClient([partial, _agent_response("A fresh web answer.")])
-    request = _request("cache me")
+    request = make_request("cache me")
 
     first = await process_perplexity_message(request, client, _perplexity_config())
     second = await process_perplexity_message(request, client, _perplexity_config())

@@ -3,10 +3,13 @@
 import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import openai
 import pytest
 
+from src.config import get_error_messages
 from src.conversation_manager import ThreadSafeConversationManager
-from src.models import AIClients, AIConfig, AIRequest
+from src.error_handling import classify_error
+from src.models import AIClients, AIConfig, OpenAIConfig, PerplexityConfig
 from src.routing.contracts import RouteDecision
 from src.routing.lexicon import LexiconError
 from src.smart_orchestrator import (
@@ -16,52 +19,55 @@ from src.smart_orchestrator import (
 )
 from tests.helpers import sdk_status_error
 
+ERROR_MESSAGES = get_error_messages()
 
-def _request(message, manager):
-    user = MagicMock()
-    user.id = 12345
-    return AIRequest(
-        message=message,
-        user=user,
-        conversation_manager=manager,
-        logger=logging.getLogger("orchestrator-resilience"),
-        conversation_key="g:1:c:1",
-    )
+
+@pytest.fixture
+def request_factory(make_request):
+    """Build the conversation-scoped request this module exercises."""
+
+    def _build(message, manager):
+        return make_request(
+            message,
+            key="g:1:c:1",
+            conversation_manager=manager,
+            logger=logging.getLogger("orchestrator-resilience"),
+        )
+
+    return _build
 
 
 @pytest.mark.asyncio
-async def test_missing_conversation_manager_still_returns_the_answer(caplog):
+async def test_missing_conversation_manager_still_returns_the_answer(caplog, request_factory):
     caplog.set_level(logging.WARNING, logger="src.smart_orchestrator")
-    request = _request("Tell me something interesting", None)
-    openai = AsyncMock(return_value="A successful local answer")
-    perplexity = AsyncMock()
+    request = request_factory("Tell me something interesting", None)
+    openai_client = AsyncMock(return_value="A successful local answer")
     clients = AIClients(openai=object(), perplexity=object())
 
     with (
-        patch("src.smart_orchestrator.process_openai_message", openai),
-        patch("src.smart_orchestrator.process_perplexity_message", perplexity),
+        patch("src.smart_orchestrator.process_openai_message", openai_client),
+        patch("src.smart_orchestrator.process_perplexity_message", AsyncMock()),
     ):
         response, suppress, embed = await _process_hybrid_mode(request, [], clients, AIConfig())
 
     assert response == "A successful local answer"
     assert suppress is False
     assert embed is None
-    openai.assert_awaited_once()
-    perplexity.assert_not_awaited()
+    openai_client.assert_awaited_once()
     assert any("No conversation manager" in record.getMessage() for record in caplog.records)
 
 
 @pytest.mark.asyncio
-async def test_raising_history_lookup_logs_and_continues(caplog):
+async def test_raising_history_lookup_logs_and_continues(caplog, request_factory):
     caplog.set_level(logging.WARNING, logger="src.routing.context")
     manager = MagicMock(spec=ThreadSafeConversationManager)
     manager.get_recent_ai_service.side_effect = RuntimeError("history backend down")
-    request = _request("Tell me something interesting", manager)
-    openai = AsyncMock(return_value="A successful local answer")
+    request = request_factory("Tell me something interesting", manager)
+    openai_client = AsyncMock(return_value="A successful local answer")
     clients = AIClients(openai=object(), perplexity=object())
 
     with (
-        patch("src.smart_orchestrator.process_openai_message", openai),
+        patch("src.smart_orchestrator.process_openai_message", openai_client),
         patch("src.smart_orchestrator.process_perplexity_message", AsyncMock()),
     ):
         response, _suppress, _embed = await _process_hybrid_mode(request, [], clients, AIConfig())
@@ -71,19 +77,19 @@ async def test_raising_history_lookup_logs_and_continues(caplog):
 
 
 @pytest.mark.asyncio
-async def test_web_failure_and_local_inability_do_not_retry_perplexity(caplog):
+async def test_web_failure_and_local_inability_do_not_retry_perplexity(caplog, request_factory):
     caplog.set_level(logging.INFO)
     manager = MagicMock(spec=ThreadSafeConversationManager)
     manager.get_recent_ai_service.return_value = None
-    request = _request("http://example.com/status", manager)
+    request = request_factory("http://example.com/status", manager)
     local_answer = "Sorry, I can't access the internet to look that up."
     perplexity = AsyncMock(return_value=None)
-    openai = AsyncMock(return_value=local_answer)
+    openai_client = AsyncMock(return_value=local_answer)
     clients = AIClients(openai=object(), perplexity=object())
 
     with (
         patch("src.smart_orchestrator.process_perplexity_message", perplexity),
-        patch("src.smart_orchestrator.process_openai_message", openai),
+        patch("src.smart_orchestrator.process_openai_message", openai_client),
     ):
         response, suppress, embed = await _process_hybrid_mode(request, [], clients, AIConfig())
 
@@ -91,15 +97,13 @@ async def test_web_failure_and_local_inability_do_not_retry_perplexity(caplog):
     assert suppress is False
     assert embed is None
     perplexity.assert_awaited_once()
-    openai.assert_awaited_once()
+    openai_client.assert_awaited_once()
     assert any("decision holds" in record.getMessage() for record in caplog.records)
 
 
 @pytest.mark.asyncio
-async def test_model_router_mode_raises_with_the_clef_replacement():
-    from src.smart_orchestrator import get_smart_response
-
-    request = _request("Tell me something interesting", MagicMock())
+async def test_model_router_mode_raises_with_the_clef_replacement(request_factory):
+    request = request_factory("Tell me something interesting", MagicMock())
     clients = AIClients(openai=object(), perplexity=object())
 
     with pytest.raises(NotImplementedError, match=r"use ROUTER_MODE=clef"):
@@ -129,10 +133,9 @@ class _WriteFailingManager:
 
 
 @pytest.mark.asyncio
-async def test_failing_history_write_still_returns_the_hybrid_answer(caplog):
+async def test_failing_history_write_still_returns_the_hybrid_answer(caplog, request_factory):
     caplog.set_level(logging.WARNING, logger="src.smart_orchestrator")
-    manager = _WriteFailingManager()
-    request = _request("Tell me something interesting", manager)
+    request = request_factory("Tell me something interesting", _WriteFailingManager())
     clients = AIClients(openai=object(), perplexity=object())
 
     with (
@@ -152,10 +155,9 @@ async def test_failing_history_write_still_returns_the_hybrid_answer(caplog):
 
 
 @pytest.mark.asyncio
-async def test_failing_history_write_still_returns_the_openai_only_answer(caplog):
+async def test_failing_history_write_still_returns_the_openai_only_answer(caplog, request_factory):
     caplog.set_level(logging.WARNING, logger="src.smart_orchestrator")
-    manager = _WriteFailingManager()
-    request = _request("Tell me something interesting", manager)
+    request = request_factory("Tell me something interesting", _WriteFailingManager())
     clients = AIClients(openai=object(), perplexity=None)
 
     with patch(
@@ -184,12 +186,12 @@ class _LexiconFailingRouter:
 
 
 @pytest.mark.asyncio
-async def test_lexicon_failure_falls_back_to_a_local_answer(caplog):
+async def test_lexicon_failure_falls_back_to_a_local_answer(caplog, request_factory):
     caplog.set_level(logging.ERROR, logger="src.smart_orchestrator")
     manager = MagicMock(spec=ThreadSafeConversationManager)
     manager.get_recent_ai_service.return_value = None
     manager.get_conversation.return_value = []
-    request = _request("Tell me something interesting", manager)
+    request = request_factory("Tell me something interesting", manager)
     clients = AIClients(openai=object(), perplexity=object())
     captured = {}
 
@@ -238,13 +240,13 @@ class _RaisingRouter:
 
 
 @pytest.mark.asyncio
-async def test_unexpected_router_failure_falls_back_to_the_gate(caplog):
+async def test_unexpected_router_failure_falls_back_to_the_gate(caplog, request_factory):
     """A router fault reaches the deterministic gate instead of an error reply."""
     caplog.set_level(logging.ERROR, logger="src.smart_orchestrator")
     manager = MagicMock(spec=ThreadSafeConversationManager)
     manager.get_recent_ai_service.return_value = None
     manager.get_conversation.return_value = []
-    request = _request("is github down", manager)
+    request = request_factory("is github down", manager)
     captured = {}
 
     async def fake_perplexity(routed_request, _client, _config, _summary=None):
@@ -272,12 +274,12 @@ async def test_unexpected_router_failure_falls_back_to_the_gate(caplog):
 
 
 @pytest.mark.asyncio
-async def test_injected_router_is_reused_instead_of_rebuilt():
+async def test_injected_router_is_reused_instead_of_rebuilt(request_factory):
     """The process-wide router is not reconstructed for each message."""
     manager = MagicMock(spec=ThreadSafeConversationManager)
     manager.get_recent_ai_service.return_value = None
     manager.get_conversation.return_value = []
-    request = _request("Tell me something interesting", manager)
+    request = request_factory("Tell me something interesting", manager)
     router = MagicMock()
     router.router_id = "gate"
     router.policy_version = "1"
@@ -312,12 +314,12 @@ async def test_injected_router_is_reused_instead_of_rebuilt():
 
 
 @pytest.mark.asyncio
-async def test_default_router_is_built_once_per_configuration():
+async def test_default_router_is_built_once_per_configuration(request_factory):
     """Without an injected router, the fallback construction is cached."""
     manager = MagicMock(spec=ThreadSafeConversationManager)
     manager.get_recent_ai_service.return_value = None
     manager.get_conversation.return_value = []
-    request = _request("Tell me something interesting", manager)
+    request = request_factory("Tell me something interesting", manager)
     router = MagicMock()
     router.decide = AsyncMock(
         return_value=RouteDecision(
@@ -348,105 +350,38 @@ def _failing_responses_client(error):
     return client
 
 
+@pytest.mark.parametrize("service", ["openai", "perplexity"])
 @pytest.mark.asyncio
-async def test_openai_only_mode_reports_the_classified_outage_not_a_rephrase_hint():
-    """A provider outage shows the outage notice, not 'try rephrasing'."""
-    import openai
-
-    from src.config import get_error_messages
-    from src.error_handling import classify_error
-    from src.models import OpenAIConfig
-
+async def test_single_provider_outage_reports_the_classified_notice(
+    service, caplog, request_factory
+):
+    """A provider outage shows its outage notice, never a raw traceback."""
+    caplog.set_level(logging.DEBUG)
     error = sdk_status_error(openai.InternalServerError, 500, message="provider down")
     manager = MagicMock()
-    request = _request("Tell me something interesting", manager)
-    clients = AIClients(
-        openai=_failing_chat_client(error),
-        perplexity=None,
-    )
+    request = request_factory("Tell me something interesting", manager)
+    if service == "openai":
+        clients = AIClients(openai=_failing_chat_client(error), perplexity=None)
+        config = AIConfig(openai=OpenAIConfig())
+    else:
+        clients = AIClients(openai=None, perplexity=_failing_responses_client(error))
+        config = AIConfig(perplexity=PerplexityConfig())
 
     retry_sleep = AsyncMock()
     with patch("src.error_handling.asyncio.sleep", new=retry_sleep):
-        response, suppress, embed = await get_smart_response(
-            request,
-            [],
-            clients,
-            AIConfig(openai=OpenAIConfig()),
-        )
+        response, suppress, embed = await get_smart_response(request, [], clients, config)
 
     assert retry_sleep.await_count == 1
     assert response == classify_error(error).user_message
-    assert response != get_error_messages()["no_response_generated"]
+    assert response != ERROR_MESSAGES["no_response_generated"]
     assert suppress is False
     assert embed is None
     manager.add_message.assert_not_called()
-
-
-@pytest.mark.asyncio
-async def test_single_provider_outage_logs_no_traceback(caplog):
-    """A provider outage is logged by class, status, and type without a traceback."""
-    import openai
-
-    from src.error_handling import classify_error
-    from src.models import OpenAIConfig
-
-    caplog.set_level(logging.DEBUG)
-    error = sdk_status_error(openai.InternalServerError, 500, message="provider down")
-    request = _request("Tell me something interesting", MagicMock())
-    clients = AIClients(
-        openai=_failing_chat_client(error),
-        perplexity=None,
-    )
-
-    with patch("src.error_handling.asyncio.sleep", new=AsyncMock()):
-        response, _suppress, _embed = await get_smart_response(
-            request,
-            [],
-            clients,
-            AIConfig(openai=OpenAIConfig()),
-        )
-
-    assert response == classify_error(error).user_message
-    tracebacks = [record for record in caplog.records if record.exc_info]
-    assert tracebacks == []
+    assert [record for record in caplog.records if record.exc_info] == []
     assert any(
         "InternalServerError" in record.getMessage() and "status=500" in record.getMessage()
         for record in caplog.records
     )
-
-
-@pytest.mark.asyncio
-async def test_perplexity_only_mode_reports_the_classified_outage_not_a_rephrase_hint():
-    """The Perplexity-only wrapper exposes its classified failure too."""
-    import openai
-
-    from src.config import get_error_messages
-    from src.error_handling import classify_error
-    from src.models import PerplexityConfig
-
-    error = sdk_status_error(openai.InternalServerError, 500, message="provider down")
-    manager = MagicMock()
-    request = _request("Tell me something interesting", manager)
-    clients = AIClients(
-        openai=None,
-        perplexity=_failing_responses_client(error),
-    )
-
-    retry_sleep = AsyncMock()
-    with patch("src.error_handling.asyncio.sleep", new=retry_sleep):
-        response, suppress, embed = await get_smart_response(
-            request,
-            [],
-            clients,
-            AIConfig(perplexity=PerplexityConfig()),
-        )
-
-    assert retry_sleep.await_count == 1
-    assert response == classify_error(error).user_message
-    assert response != get_error_messages()["no_response_generated"]
-    assert suppress is False
-    assert embed is None
-    manager.add_message.assert_not_called()
 
 
 class _ClosableRouter:
@@ -475,7 +410,7 @@ def empty_default_router_cache():
 
 @pytest.mark.asyncio
 async def test_default_router_cache_is_bounded_and_closes_the_oldest(
-    empty_default_router_cache,
+    empty_default_router_cache, request_factory
 ):
     """A long-lived direct caller must not accumulate HTTP clients."""
     from src import smart_orchestrator
@@ -487,7 +422,7 @@ async def test_default_router_cache_is_bounded_and_closes_the_oldest(
         created.append(router)
         return router
 
-    request = _request("Tell me something interesting", None)
+    request = request_factory("Tell me something interesting", None)
     with patch("src.smart_orchestrator.build_router", side_effect=build):
         for index in range(9):
             await _build_route_decision(

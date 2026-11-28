@@ -348,6 +348,4 @@ class TestBuildRouterClefConfig:
 
     def test_clef_without_key_uses_heuristic(self, monkeypatch):
         monkeypatch.setenv("ROUTER_MODE", "clef")
-        monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-        monkeypatch.delenv("OLLAMA_API_KEY", raising=False)
         assert isinstance(build_router({}), HeuristicRouter)
