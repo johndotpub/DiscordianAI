@@ -10,8 +10,8 @@ project = "DiscordianAI"
 copyright = "2025-2026, johndotpub"
 author = "johndotpub"
 
-release = "0.4.0"
-version = "0.4.0"
+release = "0.2.10"
+version = "0.2.10"
 
 extensions = [
     "sphinx.ext.autodoc",

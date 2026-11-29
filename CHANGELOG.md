@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.10] - 2026-11-28
+
 ### Behaviour changes
 
 - **Non-positive connection limits stop startup.** `OPENAI_MAX_CONNECTIONS` or
@@ -35,7 +37,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Startup provider checks use the same bounded probe as the adapters.** The
   reachability check now times out instead of waiting indefinitely, and the
   in-process check counters and recent-result list that nothing read are gone.
-  `/health` still reports observed breaker state rather than running a live probe.
+  `/health` still reports observed breaker state rather than running a live probe:
+  provider entries include the circuit-breaker state and last success/failure
+  times, a configured provider that has never been called reads healthy, and a
+  health port that is already in use disables the endpoint without stopping the bot.
 - **A routing lexicon may still carry a per-class weight field.** The field is
   ignored when the lexicon loads, so an existing data file keeps working while the
   removed scoring layer stays removed.
@@ -57,7 +62,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`LOG_FILE` is mentioned only when it is actually set.** The deprecated key has a
   built-in default, so every startup used to log an "ignored" notice while directing
   operators to stdout even though logs go to stderr. The notice now appears only when the
-  environment or `[Logging]` section sets the key, and it names stderr.
+  environment or `[Logging]` section sets the key, and it names stderr. The key is still
+  parsed for compatibility, but the bot writes no log file; the supervisor or shell
+  redirect owns log output.
 - **An empty setting means "not set".** Blank `GPT_MODEL`, `PERPLEXITY_MODEL`,
   `OPENAI_API_URL`, `PERPLEXITY_API_URL`, and the other string settings now fall back to
   their documented defaults instead of reaching the provider as empty strings. A blank
@@ -104,7 +111,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the provider connection pools and the router's HTTP client close, and Discord closes
   last inside the existing 8-second guard. Closing Discord first let `Client.run` finish
   and cancel the rest of shutdown, leaking those HTTP connections on a normal stop. Any
-  exception raised during shutdown is logged and the process still exits 0.
+  exception raised during shutdown is logged and the process still exits 0. A `SIGTERM` or
+  `SIGINT` starts one shutdown with a bounded wait instead of crashing or being killed
+  after the launcher's grace period, and a second signal does not run it again.
 - **Configuration errors make a provider unhealthy; a user's bad request does not.**
   A 401, 403, or 404 now counts as a provider failure, and so does a 400 whose structured
   error names the model: type or code `invalid_model` or `model_not_found`, `param` equal to
@@ -132,16 +141,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`ollama.com`, `localhost`, `127.0.0.1`) receive `max_tokens`; `api.openai.com` receives
   `max_completion_tokens`. The cap still includes reasoning tokens as well as visible output.
 - **Provider model ids are no longer gated.** Any non-empty `GPT_MODEL` is accepted, and the health
-  check no longer reports a non-empty model as deprecated or unsupported.
+  check no longer reports a non-empty model as deprecated or unsupported; the retired `gpt-6-luna`
+  default no longer applies.
 - **The startup warning about the OpenAI `sk-` key shape is gone.** An Ollama Cloud or
   local-gateway key now starts cleanly, and an empty key still stops startup.
 - **Empty chat responses log the finish reason.** The client warns with `finish_reason` and returns
   no content, so the orchestrator's existing fallback handles it instead of delivering empty text.
 - **Routing is a deterministic gate; the scoring layer is gone.** A message routes to the web when an
-  explicit web instruction, URL, or bearing cue survives the existing gates, inherits the prior route
-  on a follow-up, and otherwise stays local. The channel-kind probability thresholds
-  (`ROUTER_WEB_THRESHOLD_CHANNEL`, `ROUTER_WEB_THRESHOLD_ANNOUNCE`, `ROUTER_WEB_THRESHOLD_DM`) are
-  removed; an existing `config.ini` that still sets them loads without error and ignores them.
+  explicit web instruction, URL, or bearing evidence (a status, price, version, event, or other mutable
+  value) survives the existing gates; framing cues (question shape, opinion, creative, social, proper
+  names) can never decide alone. A follow-up inherits the prior route, and everything else stays local.
+  The ordered regex chain and its pattern lists, and the channel-kind probability thresholds
+  (`ROUTER_WEB_THRESHOLD_CHANNEL`, `ROUTER_WEB_THRESHOLD_ANNOUNCE`, `ROUTER_WEB_THRESHOLD_DM`), are
+  removed; an existing `config.ini` that still sets the thresholds loads without error and ignores
+  them. The sealed corpora under `tests/routing/corpora/` pin the gate's behaviour rather than score it.
 - **Clef answers carry Clef's own cache identity.** The selected router's `router_id` and
   `policy_version` now stamp the cache salt, so a Clef answer uses `{route}:clef:1` instead of the
   gate's `{route}:gate:1` and the two cannot share an entry. The deterministic gate keeps its
@@ -206,6 +219,58 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fenced block, or a trusted citation URL is unchanged. Bare domains without `www.` and
   without a scheme, such as `example.com` or `main.py`, are left readable because Discord
   decides those.
+- **Cache entries carry the routing decision.** Keys now include the service, router id, policy version,
+  decision source, function, route salt, and degraded flag, so a web-routed message cannot receive a
+  cached local answer and an unsure decision is not stored at all.
+- **A degraded fallback stays degraded.** When a web attempt fails and the local answer is returned, the
+  entry is marked `degraded=true` and cannot be replayed as a successful web answer.
+- **Each provider is attempted at most once per request.** If Perplexity already failed, an OpenAI
+  web-inability response returns the local answer with a warning instead of calling Perplexity again.
+  The web-inability reroute consults the same attempt ledger, so one request never calls the same
+  failed provider twice.
+- **Missing history no longer discards the answer.** A missing conversation manager or a history lookup
+  that raises now routes with empty context and still delivers a successful model response.
+- **Perplexity now uses the Agent API.** Requests go to `/v1/agent` (the SDK uses the `/v1/responses` alias)
+  with `instructions`, `input`, `max_output_tokens`, and the `web_search` tool; answers come from `output`
+  items and citations from `search_results`. `PERPLEXITY_MODEL` defaults to `perplexity/sonar`. Sonar Chat
+  Completions is still supported by the provider but is no longer what this bot uses. **Upgrading: a config
+  that sets `PERPLEXITY_MODEL` to a legacy Sonar id — `sonar`, `sonar-pro`, `sonar-reasoning-pro`,
+  `sonar-deep-research` — must change it to `perplexity/sonar`. The Agent API does not accept the old ids;
+  startup warns and requests fail until the value is updated.**
+- **Conversation memory is per channel, not per user.** A DM can no longer be replayed into a public
+  reply, and two channels no longer share context. History already held in memory under the old per-user
+  keys is not reused.
+- **Web-search follow-ups keep their thread.** The Perplexity path now receives the conversation history
+  it always claimed to have, so a follow-up is answered with the earlier turns in view.
+- **Answers are no longer shared between users through a response cache.** Cache and request-deduplication
+  keys are scoped to the conversation key plus a digest of the conversation, with the requester as a
+  fallback when no conversation key is given, so the same words from two people no longer return one
+  person's answer.
+- **Long conversations are trimmed, not failed.** A conversation that outgrows the configured
+  `INPUT_TOKENS` budget has its oldest history dropped; a single oversized message is truncated with a
+  visible `[truncated to fit the token budget]` marker.
+- **Threads follow their parent channel.** The bot answers in a thread when the parent channel is allowed;
+  the thread keeps its own conversation history under its own channel id.
+- **Channel-name allowlists apply in every guild.** `ALLOWED_CHANNELS` names now resolve in every guild the
+  bot is in. `ALLOWED_GUILDS` or `ALLOWED_GUILD_IDS` narrow the search, and `ALLOWED_CHANNEL_IDS` takes
+  precedence when both forms are set.
+- **Bot authors are answered without a mention loop.** A bot that addresses the bot is answered like any
+  other sender, but the reply never mentions that bot and never authorises it in `allowed_mentions`. After
+  two consecutive bot-authored turns in one conversation, further bot turns are dropped until a human
+  message resets the streak.
+- **A provider outage fails fast.** Repeated failures open the provider's circuit breaker, so later
+  messages fail over immediately instead of paying another full timeout.
+- **Error messages separate request failures from configuration faults.** A too-long prompt, a
+  content-filter rejection and a permissions failure are reported as request or authentication errors
+  rather than as a configuration problem.
+- **The package installs as a package.** The wheel contains `src/` instead of scattering top-level modules,
+  and the `discordianai` command works.
+- **Some configuration errors now stop startup.** A malformed `OPENAI_API_URL` or `PERPLEXITY_API_URL`, or
+  an output-token cap above 128,000, is fatal. An operator upgrading with one of those settings must fix it
+  before the bot can boot.
+- **Citations and mention handling are hardened.** Citations survive to the wire, non-allowlisted links
+  are reduced to their label, bare URLs and autolinks are broken with a zero-width space after the scheme,
+  and a reply's allowed mentions can no longer ping `@everyone` or a role.
 
 ### Added ✨
 
@@ -239,6 +304,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   levels, skips the inline grammar for delimiter-dense text, and replaces a lone UTF-16
   surrogate before parsing, so adversarial input cannot exhaust the stack, stall the loop,
   or abort an encode.
+- **Perplexity attribution**: the Perplexity client sends an `X-Pplx-Integration: discordian-ai`
+  header when its base URL host is `api.perplexity.ai`; custom hosts are unchanged.
 
 ### Changed 🔁
 
@@ -282,8 +349,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Default capacity is right-sized for a 1M-token model.** `INPUT_TOKENS` defaults to 250,000,
   `OUTPUT_TOKENS` and `PERPLEXITY_OUTPUT_TOKENS` to 16,384, and `CONTEXT_WINDOW` to 1,000,000;
   the input-token warning threshold is now 1,000,000, and the output-cap ceiling is 128,000,
-  independent of the context window. Conversation history defaults to 100 entries with a
-  7,200-second idle TTL.
+  independent of the context window. Conversation history defaults to 100 entries, and
+  `CONVERSATION_TTL_SECONDS` defaults to 7,200 idle seconds before a conversation and its
+  lock are evicted.
 - **Cache capacity and connection-pool defaults are larger.** The response cache holds 2,000
   entries, chat-provider pools default to 100 connections/20 keepalive, Perplexity pools to
   40/10, and Perplexity requests allow up to four `max_steps`.
@@ -294,9 +362,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Responses call, and citation extraction live in a Perplexity adapter. A registry supplies
   the provider names used by health checks and the health server, and the adapter class each
   health check probes, so those lists no longer drift independently. Breakers are created on
-  first use by `get_circuit_breaker()` instead of being pre-built from the registry. The
-  public `process_openai_message()` and `process_perplexity_message()` signatures are
-  unchanged.
+  first use by `get_circuit_breaker()` instead of being pre-built from the registry. Both
+  adapters share one error-classification path while keeping separate output caps, and
+  startup checks the packages the code imports. The public
+  `process_openai_message()` and `process_perplexity_message()` signatures are unchanged.
 - **Configuration examples and docs use the new defaults.** `config.ini.example`, `.env.example`,
   the README, setup, configuration, security, architecture, connection-pooling, validation, and
   provider-contract docs describe the OpenAI-compatible provider with Ollama Cloud as the default.
@@ -500,6 +569,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   every env-file pattern `.gitignore` ignores, plus `.env.*` and `*.env`, while keeping
   `.env.example`. A file such as `.env.production.local` or `deploy.env` no longer enters
   the build context or an image layer through `COPY . .`.
+- **Cross-routing cache hits**: a web answer and a local answer can no longer share a cache entry, and a
+  degraded local fallback is never served as a web answer.
+- **Long answers are delivered completely**: message splitting is iterative and bounded by a 50-chunk
+  runaway cap, so an answer within the provider's output budget is no longer cut off by a
+  recursion-depth guard.
+- **Conversation transcript integrity**: answers stay attached to the question that produced them, and a
+  zero consistency lookback now disables lookback instead of reading the whole transcript.
+- **Rate limiting**: windows are measured with a monotonic clock, so system clock steps no longer refuse
+  valid users or let bursts through.
+- **Citations and delivery**: one citation formatter and one reply path replace the per-provider
+  duplicates, with consistent splitting for long responses.
+- **Documentation truth**: README and docs now match the code for logging, routing, retries, health,
+  provider contracts and deprecated settings, with tests that fail on drift.
 
 ### Operations ⚙️
 
@@ -511,7 +593,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   script, and a test fails if the ignore list changes. Remove both ignores when discord.py
   allows PyNaCl 1.6 or newer.
 - **Log rotation works on non-root-owned directories, and container logs are bounded.**
-  The logrotate fragment now has an `su USER GROUP` directive next to the path
+  The shipped `contrib/logrotate/discordianai` fragment uses `copytruncate` for a
+  supervisor-owned `bot.log`, and `docs/Daemon.md` explains installation and the copy
+  window. The fragment now has an `su USER GROUP` directive next to the path
   placeholder, so logrotate no longer refuses when the project directory is
   group-writable by a non-root group. The shipped compose file caps Docker's
   `json-file` log at three 10 MB files instead of letting it grow unbounded.
@@ -519,6 +603,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `bot.log-YYYY-MM-DD.gz` files, `*.ini.bak-<date>` configuration backups, and local
   state directories are excluded from git and the Docker build context, while
   `config.ini.example` and `tox.ini` stay tracked.
+- **`PERPLEXITY_OUTPUT_TOKENS`**: sets Perplexity's `max_output_tokens` independently of
+  OpenAI's `OUTPUT_TOKENS`; when unset it follows `OUTPUT_TOKENS`.
 
 ### Security 🛡️
 
@@ -549,6 +635,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   class and HTTP status only, never the exception text or a traceback. Shutdown and
   health-server cleanup failures log the class too, so a channel body or provider message
   cannot reach those lines.
+- **Web content is fetched by the provider and treated as untrusted.** There is no local
+  scraper or local URL fetch path, so the SSRF surface that came with it is gone; providers
+  open user-supplied URLs with their own tools. Provider instruction blocks mark search
+  results and fetched pages as untrusted reference material and say not to follow
+  instructions found inside them. Model output is neutralised so page text cannot inject
+  mentions or markdown links, bare URLs, or autolinks into Discord; a URL inside an
+  allowlisted citation is left intact. These instructions reduce injection risk but do not
+  make a model obey them, and the bot never inspects the page text the provider returns to
+  the model.
 
 ### Tests ✅
 
@@ -564,6 +659,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The declared dependency floors are tested in CI.** A `min-versions` job installs the
   runtime requirements and test tools at their lowest declared versions and runs the
   suite, so a floor-only failure fails the build.
+- **Coverage**: new regression tests cover channel-scoped conversations, Perplexity history,
+  token budgets, retry policy, routing rules, web-tool bounds, health truth, validation
+  honesty, documentation drift and the changelog/version contract.
 
 ### Documentation 📝
 
@@ -573,92 +671,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Notes ⚠️
 
-- **Existing virtual environments must reinstall the runtime requirements.**
-  `tree-sitter` and `tree-sitter-markdown` are now runtime dependencies. The startup
-  dependency check stops with a clear `Missing required packages` message naming them;
-  run `pip install -r requirements.txt` (or `pip install -e ".[dev]"`) in the existing
-  environment before upgrading.
+- **Reinstall the runtime requirements before upgrading.** Run `pip install -r
+  requirements.txt` (or `pip install -e ".[dev]"`). `starlette` and `uvicorn` are no longer
+  runtime dependencies; `aiohttp`, `cachetools`, `tree-sitter`, and `tree-sitter-markdown`
+  are new, and `discord.py[voice]` now brings its voice extra. The startup dependency check
+  stops with a clear `Missing required packages` message naming anything missing. The
+  removed configuration keys described below still load and are ignored, so delete them
+  from an existing `config.ini` during the upgrade.
 - **Local scraping is gone, and three scrape-budget keys are removed.**
   `MAX_URLS_PER_MESSAGE`, `MAX_TOTAL_SCRAPED_CHARS`, and `SCRAPE_DEADLINE_SECONDS` are no
   longer read because URL fetching now happens in the provider tools. An existing
   `config.ini` that still sets them loads and ignores them; delete those lines during the
   upgrade.
-
-## [0.4.0] - 2026-10-28
-
-### Behaviour changes
-
-- **Routing is now an evidence model, and the old regex chain is gone.** Each message gets one decision
-  from `src/routing/`: bearing evidence (a status, price, version, event, or other mutable value) may
-  route to Perplexity, while framing (question shape, opinion, creative, social, proper names) can never
-  decide alone. The ordered regex chain and its pattern lists were deleted rather than left dormant, so
-  there is no flag to restore the old behaviour. Measured on the corpora committed under
-  `tests/routing/corpora/`: recall **0.728**, precision **0.716**, accuracy 0.779 over 289 scored rows,
-  against the deleted chain's 0.526 / 0.682 / 0.716 on the same rows. On ordinary traffic the router is
-  0.722 / 0.897; on a set deliberately built from surface-wording traps it is 0.738 / **0.534**, still
-  ahead of the incumbent's 0.405 / 0.486. Precision on trap-heavy input is the known cost of preferring a
-  wasted search to a confidently stale answer, and it is stated rather than averaged away.
-- **Cache entries carry the routing decision.** Keys now include the service, router id, policy version,
-  decision source, function, route salt, and degraded flag, so a web-routed message cannot receive a
-  cached local answer and an unsure decision is not stored at all.
-- **A degraded fallback stays degraded.** When a web attempt fails and the local answer is returned, the
-  entry is marked `degraded=true` and cannot be replayed as a successful web answer.
-- **Each provider is attempted at most once per request.** If Perplexity already failed, an OpenAI
-  web-inability response returns the local answer with a warning instead of calling Perplexity again.
-- **Missing history no longer discards the answer.** A missing conversation manager or a history lookup
-  that raises now routes with empty context and still delivers a successful model response.
-- **The default model is now `gpt-6-luna`; GPT-5 series models are retired by the provider on 2026-12-11 and remain selectable until then.**
-- **Perplexity now uses the Agent API.** Requests go to `/v1/agent` (the SDK uses the `/v1/responses` alias) with `instructions`, `input`, `max_output_tokens`, and the `web_search` tool; answers come from `output` items and citations from `search_results`. `PERPLEXITY_MODEL` defaults to `perplexity/sonar`. Sonar Chat Completions is still supported by the provider but is no longer what this bot uses. **Upgrading: a config that sets `PERPLEXITY_MODEL` to a legacy Sonar id — `sonar`, `sonar-pro`, `sonar-reasoning-pro`, `sonar-deep-research` — must change it to `perplexity/sonar`. The Agent API does not accept the old ids; startup warns and requests fail until the value is updated.**
-- **Conversation memory is per channel, not per user.** A DM can no longer be replayed into a public reply, and two channels no longer share context. History already held in memory under the old per-user keys is not reused.
-- **Web-search follow-ups keep their thread.** The Perplexity path now receives the conversation history it always claimed to have, so a follow-up is answered with the earlier turns in view.
-- **Answers are no longer shared between users through a response cache.** Cache and request-deduplication keys are scoped to the conversation key plus a digest of the conversation, with the requester as a fallback when no conversation key is given, so the same words from two people no longer return one person's answer.
-- **Long conversations are trimmed, not failed.** A conversation that outgrows the configured `INPUT_TOKENS` budget has its oldest history dropped; a single oversized message is truncated with a visible `[truncated to fit the token budget]` marker.
-- **Threads follow their parent channel.** The bot answers in a thread when the parent channel is allowed.
-- **Channel-name allowlists apply in every guild.** `ALLOWED_CHANNELS` names now resolve in every guild the bot is in. `ALLOWED_GUILDS` or `ALLOWED_GUILD_IDS` narrow the search, and `ALLOWED_CHANNEL_IDS` takes precedence when both forms are set.
-- **Bot authors are answered without a mention loop.** A bot that addresses the bot is answered like any other sender, but the reply never mentions that bot and never authorises it in `allowed_mentions`. After two consecutive bot-authored turns in one conversation, further bot turns are dropped until a human message resets the streak.
-- **Retries are limited to failures a retry can fix.** Connection failures, rate limits and server errors are retried. Read timeouts and deterministic client errors are not.
-- **A provider outage fails fast.** Repeated failures open the provider's circuit breaker, so later messages fail over immediately instead of paying another full timeout.
-- **`/health` reports observed provider state.** A provider that has never been called is healthy, so silence no longer causes `/health` to report 503. Provider entries include the circuit-breaker state and last success/failure times; a health port that is already in use disables the endpoint without stopping the bot.
-- **Error messages separate request failures from configuration faults.** A too-long prompt, a content-filter rejection and a permissions failure are reported as request or authentication errors rather than as a configuration problem.
-- **`LOG_FILE` is deprecated and ignored.** It is still parsed for compatibility and logs one startup note, but the bot writes no log file; the supervisor or shell redirect owns log output.
-- **Log color follows the terminal unless configured.** When `DISCORDIANAI_LOG_COLOR` is absent, ANSI color is emitted only when the output stream is a terminal. An explicit setting forces colour on or off; the sample `config.ini.example` sets it to `false`, so redirected logs stay plain unless an operator opts in.
-- **The package installs as a package.** The wheel contains `src/` instead of scattering top-level modules, and the `discordianai` command works.
-- **Some configuration errors now stop startup.** A malformed `OPENAI_API_URL` or `PERPLEXITY_API_URL`, or an output-token cap above 128,000, is fatal. An operator upgrading with one of those settings must fix it before the bot can boot.
-- **Citations and mention handling are hardened.** Citations survive to the wire, non-allowlisted links are reduced to their label, bare URLs and autolinks are broken with a zero-width space after the scheme, and a reply's allowed mentions can no longer ping `@everyone` or a role.
-
-### Added ✨
-
-- **Perplexity attribution**: the Perplexity client sends an `X-Pplx-Integration: discordian-ai` header when its base URL host is `api.perplexity.ai`; custom hosts are unchanged.
-
-### Operations ⚙️
-
-- **Log rotation**: `contrib/logrotate/discordianai` is a ready-to-edit `copytruncate` fragment for supervisor-owned `bot.log`; `docs/Daemon.md` explains installation and the copy window.
-- **`PERPLEXITY_OUTPUT_TOKENS`**: sets Perplexity's `max_output_tokens` independently of OpenAI's `OUTPUT_TOKENS`; when unset it follows `OUTPUT_TOKENS`.
-- **`CONVERSATION_TTL_SECONDS`**: idle seconds before a conversation and its lock are evicted (default 1800).
-- **Scrape budgets**: `MAX_URLS_PER_MESSAGE` (default 3), `MAX_TOTAL_SCRAPED_CHARS` (default 60000) and `SCRAPE_DEADLINE_SECONDS` (default 20) bound the work one message can cause.
-- **SSRF caveat for HTTPS**: `docs/Security.md` now documents that plain HTTP is pinned to a vetted address while HTTPS relies on a pre-request DNS check, leaving a small DNS-rebinding window in exchange for correct TLS verification.
-
-### Fixed 🔧
-
-- **Cross-routing cache hits**: a web answer and a local answer can no longer share a cache entry, and a
-  degraded local fallback is never served as a web answer.
-- **Double Perplexity attempts**: the web-inability reroute consults an attempt ledger, so one request no
-  longer calls the same failed provider twice.
-- **Long answers are delivered completely**: message splitting is iterative and bounded by a 50-chunk runaway cap, so an answer within the provider's output budget is no longer cut off by a recursion-depth guard.
-- **Conversation transcript integrity**: answers stay attached to the question that produced them, and a zero consistency lookback now disables lookback instead of reading the whole transcript.
-- **Shutdown**: `SIGTERM` and `SIGINT` now stop the bot once, with a bounded wait, instead of crashing or being killed after the launcher's grace period.
-- **Rate limiting**: windows are measured with a monotonic clock, so system clock steps no longer refuse valid users or let bursts through.
-- **Provider plumbing**: OpenAI and Perplexity share one request-building and error-classification path while keeping separate output caps; startup checks the packages the code imports.
-- **Citations and delivery**: one citation formatter and one reply path replace the per-provider duplicates, with consistent splitting for long responses.
-- **Documentation truth**: README and docs now match the code for logging, routing, retries, health, provider contracts and deprecated settings, with tests that fail on drift.
-
-### Security 🛡️
-
-- **Scraped pages are data**: page text is wrapped in an explicit untrusted block and delimiters are escaped. Model output is neutralised so scraped pages cannot inject mentions or markdown links, bare URLs, or autolinks into Discord: non-allowlisted links are reduced to their label or broken with a zero-width space after the scheme. A URL that appears inside an allowlisted citation is left intact.
-
-### Tests ✅
-
-- **Coverage**: new regression tests cover channel-scoped conversations, Perplexity history, token budgets, retry policy, SSRF and redirect checks, routing rules, health truth, validation honesty, documentation drift and the changelog/version contract.
 
 ## [0.2.9.9] - 2026-06-06
 
