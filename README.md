@@ -20,7 +20,7 @@
 
 # DiscordianAI
 
-DiscordianAI is a Discord bot that routes each message to an OpenAI-compatible chat provider or Perplexity, keeps conversation history per conversation, and formats replies for Discord. The shipped default chat backend is Ollama Cloud (`https://ollama.com/v1/`, model `deepseek-v4.1-flash:1017`); OpenAI remains supported by changing `OPENAI_API_URL`, `GPT_MODEL`, and `OPENAI_API_KEY`. `GPT_MODEL` is sent as configured, and any non-empty model identifier is accepted. `PERPLEXITY_MODEL` defaults to `perplexity/sonar` and the Perplexity path uses the current Agent API. The provider decides which model names are valid. See [docs/API-CONTRACT.md](docs/API-CONTRACT.md) for what is sent to each provider.
+DiscordianAI is a Discord bot that routes each message to an OpenAI-compatible chat provider or Perplexity, keeps conversation history per conversation, and formats replies for Discord. The shipped default chat backend is Ollama Cloud (`https://ollama.com/v1/`, model `deepseek-v4.1-flash:1214`); OpenAI remains supported by changing `OPENAI_API_URL`, `GPT_MODEL`, and `OPENAI_API_KEY`. `GPT_MODEL` is sent as configured, and any non-empty model identifier is accepted. `PERPLEXITY_MODEL` defaults to `perplexity/sonar` and the Perplexity path uses the current Agent API. The provider decides which model names are valid. See [docs/API-CONTRACT.md](docs/API-CONTRACT.md) for what is sent to each provider.
 
 ## What Makes It Different
 
@@ -100,7 +100,7 @@ The launcher resolves Python in this order: project-local `.venv` (when its depe
 | Key | Purpose |
 |-----|---------|
 | `DISCORD_TOKEN` | Bot authentication token from the Discord Developer Portal.
-| `GPT_MODEL` | OpenAI-compatible model name sent as configured. Default `deepseek-v4.1-flash:1017`; any non-empty model identifier is accepted.
+| `GPT_MODEL` | OpenAI-compatible model name sent as configured. Default `deepseek-v4.1-flash:1214`; any non-empty model identifier is accepted.
 | `PERPLEXITY_MODEL` | Perplexity model name. Default `perplexity/sonar`, the current Agent API Sonar model. Legacy Sonar names still answer on Chat Completions but are not used by this bot.
 | `INPUT_TOKENS` / `OUTPUT_TOKENS` | Prompt budget and chat completion cap. The output-cap parameter follows the host (see [docs/API-CONTRACT.md](docs/API-CONTRACT.md)); the cap includes reasoning tokens.
 | `PERPLEXITY_OUTPUT_TOKENS` | Perplexity completion cap, sent as `max_output_tokens` to the Agent API (output only). Defaults to `OUTPUT_TOKENS`.
@@ -136,7 +136,7 @@ DISCORD_TOKEN=your_discord_bot_token
 [Default]
 OPENAI_API_KEY=your-ollama-cloud-api-key
 OPENAI_API_URL=https://ollama.com/v1/
-GPT_MODEL=deepseek-v4.1-flash:1017
+GPT_MODEL=deepseek-v4.1-flash:1214
 REASONING_EFFORT=high
 PERPLEXITY_API_KEY=pplx-your-perplexity-key
 PERPLEXITY_MODEL=perplexity/sonar

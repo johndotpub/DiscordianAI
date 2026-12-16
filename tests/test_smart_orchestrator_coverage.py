@@ -394,7 +394,7 @@ class TestProcessingModes:
                 12345,
                 "assistant",
                 "OpenAI response",
-                metadata={"ai_service": "openai", "model": "deepseek-v4.1-flash:1017"},
+                metadata={"ai_service": "openai", "model": "deepseek-v4.1-flash:1214"},
             )
             assert conversation_manager.add_message.call_count == 2
 
@@ -515,7 +515,7 @@ class TestProcessingModes:
             12345,
             "assistant",
             "OpenAI response",
-            metadata={"ai_service": "openai", "model": "deepseek-v4.1-flash:1017"},
+            metadata={"ai_service": "openai", "model": "deepseek-v4.1-flash:1214"},
         )
         assert conversation_manager.add_message.call_count == 2
 
@@ -560,7 +560,7 @@ class TestProcessingModes:
                 12345,
                 "assistant",
                 "OpenAI fallback response",
-                metadata={"ai_service": "openai", "model": "deepseek-v4.1-flash:1017"},
+                metadata={"ai_service": "openai", "model": "deepseek-v4.1-flash:1214"},
             )
             assert conversation_manager.add_message.call_count == 2
 

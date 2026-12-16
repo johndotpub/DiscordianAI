@@ -25,7 +25,7 @@ Configure the OpenAI-compatible chat provider (Ollama Cloud by default) and the 
 #### OpenAI-Compatible Settings
 - **`OPENAI_API_KEY`**: Key for the configured OpenAI-compatible provider *(leave empty to disable)*. See [Security.md](Security.md) for the key check.
 - **`OPENAI_API_URL`**: Chat provider base URL. Accepted: `https://api.openai.com/v1/`, `https://ollama.com/v1/`, and `http(s)://localhost:11434/v1/` or `http(s)://127.0.0.1:11434/v1/` *(default: "https://ollama.com/v1/")*
-- **`GPT_MODEL`**: Model identifier sent as configured. Any non-empty identifier is accepted; the provider decides which names are valid *(default: "deepseek-v4.1-flash:1017")*
+- **`GPT_MODEL`**: Model identifier sent as configured. Any non-empty identifier is accepted; the provider decides which names are valid *(default: "deepseek-v4.1-flash:1214")*
 - **`REASONING_EFFORT`**: Reasoning effort sent with chat requests only when non-empty. It is a reasoning-model parameter; valid values are model-defined, `low`, `high`, and `max` are supported by the shipped model, and `none` disables thinking. Leave it blank to omit the parameter entirely. Reasoning tokens count toward the output cap *(default: "high")*
 
 OpenAI remains supported by setting all three of `OPENAI_API_URL`, `GPT_MODEL`, and `OPENAI_API_KEY` to OpenAI values.
@@ -221,7 +221,7 @@ ACTIVITY_STATUS=you bite my shiny metal ass!
 # Ollama Cloud is the default backend; leave the key blank to disable it.
 OPENAI_API_KEY=your-ollama-cloud-api-key
 OPENAI_API_URL=https://ollama.com/v1/
-GPT_MODEL=deepseek-v4.1-flash:1017
+GPT_MODEL=deepseek-v4.1-flash:1214
 REASONING_EFFORT=high
 
 # === PERPLEXITY CONFIGURATION ===  
@@ -325,7 +325,7 @@ export OLLAMA_API_KEY="your_ollama_cloud_key"
 export PERPLEXITY_API_KEY="your_perplexity_key"
 export PERPLEXITY_API_URL="https://api.perplexity.ai"
 export PERPLEXITY_MODEL="perplexity/sonar"
-export GPT_MODEL="deepseek-v4.1-flash:1017"
+export GPT_MODEL="deepseek-v4.1-flash:1214"
 export REASONING_EFFORT="high"
 export INPUT_TOKENS="250000"
 export OUTPUT_TOKENS="16384"
