@@ -88,7 +88,7 @@ class TestOpenAIConfigValidation:
         config = {
             "OPENAI_API_KEY": "a" * 32,
             "OPENAI_API_URL": "https://ollama.com/v1/",
-            "GPT_MODEL": "deepseek-v4.1-flash:1017",
+            "GPT_MODEL": "deepseek-v4.1-flash:1214",
             "OUTPUT_TOKENS": 16384,
             "INPUT_TOKENS": 250000,
         }
@@ -120,7 +120,7 @@ class TestOpenAIConfigValidation:
             "DISCORD_TOKEN": "test_token",
             "OPENAI_API_KEY": "a" * 32,
             "OPENAI_API_URL": "https://ollama.com/v1/",
-            "GPT_MODEL": "deepseek-v4.1-flash:1017",
+            "GPT_MODEL": "deepseek-v4.1-flash:1214",
             "ALLOWED_CHANNELS": ["general"],
         }
         logger = logging.getLogger("test.api-validation.startup")
@@ -157,7 +157,7 @@ class TestOpenAIConfigValidation:
         """A missing key for a configured provider is still a startup error."""
         config = {
             "OPENAI_API_URL": "https://ollama.com/v1/",
-            "GPT_MODEL": "deepseek-v4.1-flash:1017",
+            "GPT_MODEL": "deepseek-v4.1-flash:1214",
         }
 
         issues = validate_openai_config(config)

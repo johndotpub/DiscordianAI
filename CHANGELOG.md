@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Behaviour changes
+
+- **The shipped chat model is `deepseek-v4.1-flash:1214`.** A fresh deployment that omits
+  `GPT_MODEL` now sends `deepseek-v4.1-flash:1214` to Ollama Cloud instead of the previous
+  `deepseek-v4.1-flash:1017` default; an explicit `GPT_MODEL` still overrides it. The
+  provider contract now records the live tag verification instead of marking the tag
+  unverified.
+
 ## [0.2.10] - 2026-11-28
 
 ### Behaviour changes

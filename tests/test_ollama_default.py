@@ -45,11 +45,11 @@ def test_default_api_url_is_ollama_cloud():
 
 
 def test_default_model_is_deepseek():
-    assert DEFAULT_OPENAI_MODEL == "deepseek-v4.1-flash:1017"
+    assert DEFAULT_OPENAI_MODEL == "deepseek-v4.1-flash:1214"
 
 
 def test_default_model_passes_permissive_validation():
-    assert is_supported_openai_model("deepseek-v4.1-flash:1017") is True
+    assert is_supported_openai_model("deepseek-v4.1-flash:1214") is True
 
 
 def test_reasoning_effort_defaults_to_high(monkeypatch):
@@ -158,7 +158,7 @@ async def test_message_processor_forwards_reasoning_effort():
 
 def test_api_params_use_max_tokens_and_reasoning_effort():
     params = _chat_params(
-        "deepseek-v4.1-flash:1017",
+        "deepseek-v4.1-flash:1214",
         "You are a helpful assistant.",
         "Hello",
         1000,

@@ -83,7 +83,7 @@ def main():
         sys.exit("missing OPENAI_API_KEY / PERPLEXITY_API_KEY in env")
 
     openai_url = os.environ.get("OPENAI_API_URL", "https://ollama.com/v1/").rstrip("/")
-    openai_model = os.environ.get("GPT_MODEL", "deepseek-v4.1-flash:1017")
+    openai_model = os.environ.get("GPT_MODEL", "deepseek-v4.1-flash:1214")
     reasoning_effort = os.environ.get("REASONING_EFFORT", "high")
 
     cheap = {

@@ -104,7 +104,7 @@ class TestAPIHealthMonitor:
         """A non-empty provider model id is not treated as deprecated."""
         openai_client = Mock()
         response = Mock()
-        response.data = [Mock(id="deepseek-v4.1-flash:1017")]
+        response.data = [Mock(id="deepseek-v4.1-flash:1214")]
         openai_client.models.list = AsyncMock(return_value=response)
         config = {"GPT_MODEL": "deprecated-model"}
 

@@ -1,7 +1,7 @@
 # OpenAI-Compatible Provider Guide (Ollama Cloud Default)
 
 DiscordianAI talks to an OpenAI-compatible Chat Completions endpoint. The shipped default is
-Ollama Cloud (`https://ollama.com/v1/`, model `deepseek-v4.1-flash:1017`); OpenAI itself is
+Ollama Cloud (`https://ollama.com/v1/`, model `deepseek-v4.1-flash:1214`); OpenAI itself is
 fully supported as a non-default option. The same client, retry policy, and delivery path are
 used for either provider.
 
@@ -12,7 +12,7 @@ configured; the provider decides whether the name exists.
 
 ### Ollama Cloud (default)
 - **Endpoint**: `https://ollama.com/v1/`
-- **Model**: `deepseek-v4.1-flash:1017`
+- **Model**: `deepseek-v4.1-flash:1214`
 - **Reasoning effort**: `high` by default; `low`, `high`, and `max` are accepted by this
   model, and `none` disables thinking. Reasoning tokens count toward the output cap.
 
@@ -35,7 +35,7 @@ configured; the provider decides whether the name exists.
 # OpenAI-compatible chat configuration
 OPENAI_API_KEY=your-ollama-cloud-api-key
 OPENAI_API_URL=https://ollama.com/v1/
-GPT_MODEL=deepseek-v4.1-flash:1017
+GPT_MODEL=deepseek-v4.1-flash:1214
 REASONING_EFFORT=high
 
 # Token limits
@@ -125,7 +125,7 @@ INPUT_TOKENS=60000    # Adjust based on conversation length
 ```
 
 ### Model Selection
-- **Ollama Cloud**: `deepseek-v4.1-flash:1017` is the shipped default.
+- **Ollama Cloud**: `deepseek-v4.1-flash:1214` is the shipped default.
 - **OpenAI**: any model the account can use; choose a reasoning model when the task needs it.
 - **Local Ollama**: choose an installed model and match `CONTEXT_WINDOW` to its limits.
 

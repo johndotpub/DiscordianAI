@@ -57,7 +57,7 @@ class TestLoadConfig:
         assert config["OPENAI_API_URL"] == "https://ollama.com/v1/"
         assert config["PERPLEXITY_API_KEY"] is None
         assert config["PERPLEXITY_API_URL"] == "https://api.perplexity.ai"
-        assert config["GPT_MODEL"] == "deepseek-v4.1-flash:1017"
+        assert config["GPT_MODEL"] == "deepseek-v4.1-flash:1214"
         assert config["INPUT_TOKENS"] == 250000
         assert config["OUTPUT_TOKENS"] == 16384
         assert config["CONTEXT_WINDOW"] == 1000000
@@ -445,7 +445,7 @@ DISCORD_TOKEN=test_token
         try:
             config = load_config(temp_config_path)
             assert config["DISCORD_TOKEN"] == "test_token"  # noqa: S105
-            assert config["GPT_MODEL"] == "deepseek-v4.1-flash:1017"  # Default value
+            assert config["GPT_MODEL"] == "deepseek-v4.1-flash:1214"  # Default value
             assert config["OPENAI_API_KEY"] is None  # Default value
         finally:
             os.unlink(temp_config_path)
@@ -459,7 +459,7 @@ DISCORD_TOKEN=test_token
         try:
             config = load_config(temp_config_path)
             # Should return all defaults
-            assert config["GPT_MODEL"] == "deepseek-v4.1-flash:1017"
+            assert config["GPT_MODEL"] == "deepseek-v4.1-flash:1214"
             assert config["DISCORD_TOKEN"] is None
         finally:
             os.unlink(temp_config_path)
@@ -659,4 +659,4 @@ TEST_VALUE=test
         """Test handling of nonexistent base_folder."""
         config = load_config(None, "/nonexistent/path/that/does/not/exist")
         # Should not crash, should use defaults
-        assert config["GPT_MODEL"] == "deepseek-v4.1-flash:1017"
+        assert config["GPT_MODEL"] == "deepseek-v4.1-flash:1214"

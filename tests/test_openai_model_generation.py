@@ -15,14 +15,14 @@ def _models_client(model_ids: list[str]) -> SimpleNamespace:
 
 
 def test_default_model_is_the_ollama_cloud_model():
-    assert DEFAULT_OPENAI_MODEL == "deepseek-v4.1-flash:1017"
-    assert is_supported_openai_model("deepseek-v4.1-flash:1017") is True
+    assert DEFAULT_OPENAI_MODEL == "deepseek-v4.1-flash:1214"
+    assert is_supported_openai_model("deepseek-v4.1-flash:1214") is True
 
 
 @pytest.mark.parametrize(
     "model",
     [
-        "deepseek-v4.1-flash:1017",
+        "deepseek-v4.1-flash:1214",
         "gpt-6-luna",
         "gpt-6.1-terra",
         "gpt-6-luna-2026-09-01",
@@ -43,11 +43,11 @@ def test_empty_and_whitespace_models_are_rejected(model):
 @pytest.mark.asyncio
 async def test_health_check_accepts_any_non_empty_model():
     monitor = APIHealthMonitor()
-    client = _models_client(["deepseek-v4.1-flash:1017"])
+    client = _models_client(["deepseek-v4.1-flash:1214"])
 
-    current = await monitor.check_openai_health(client, {"GPT_MODEL": "deepseek-v4.1-flash:1017"})
+    current = await monitor.check_openai_health(client, {"GPT_MODEL": "deepseek-v4.1-flash:1214"})
     assert current.status == "healthy"
-    assert current.details["model"] == "deepseek-v4.1-flash:1017"
+    assert current.details["model"] == "deepseek-v4.1-flash:1214"
 
     other = await monitor.check_openai_health(client, {"GPT_MODEL": "gpt-7-bogus"})
     assert other.status == "healthy"
@@ -57,7 +57,7 @@ async def test_health_check_accepts_any_non_empty_model():
 @pytest.mark.asyncio
 async def test_health_check_still_flags_an_empty_model():
     monitor = APIHealthMonitor()
-    client = _models_client(["deepseek-v4.1-flash:1017"])
+    client = _models_client(["deepseek-v4.1-flash:1214"])
 
     result = await monitor.check_openai_health(client, {"GPT_MODEL": ""})
 

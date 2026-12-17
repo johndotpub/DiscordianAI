@@ -31,7 +31,7 @@ from typing import Any
 
 # Chat backend reached through the OpenAI-compatible client. Ollama Cloud is
 # the shipped default; any provider model identifier is accepted.
-DEFAULT_OPENAI_MODEL = "deepseek-v4.1-flash:1017"
+DEFAULT_OPENAI_MODEL = "deepseek-v4.1-flash:1214"
 
 # Deprecated: retained for import compatibility only. Model ids are no longer
 # gated, so this list no longer decides whether a model is accepted; it records

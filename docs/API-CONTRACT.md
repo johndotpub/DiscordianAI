@@ -20,10 +20,10 @@ is not a contract.
 |---|---|---|
 | Endpoint used | `POST /v1/chat/completions` | `src/providers/openai_chat.py` |
 | Base URL sent | whatever `OPENAI_API_URL` says; the shipped default is `https://ollama.com/v1/` | `config.ini.example` |
-| Model sent | whatever `GPT_MODEL` says; the shipped default is `deepseek-v4.1-flash:1017` | `config.ini.example` |
+| Model sent | whatever `GPT_MODEL` says; the shipped default is `deepseek-v4.1-flash:1214` | `config.ini.example` |
 | Output cap parameter | `max_tokens` on Ollama-compatible hosts (`ollama.com`, `localhost`, `127.0.0.1`); `max_completion_tokens` on every other OpenAI-compatible host, including `api.openai.com` | `src/providers/openai_chat.py` |
 | What the output cap covers | **visible output plus reasoning tokens.** A cap consumed by reasoning returns HTTP 200 with `finish_reason: length` and `content: ""` | OpenAI-measured (2026-10-28) |
-| `reasoning_effort` | sent from `REASONING_EFFORT` only when non-empty (default `high`). It is a reasoning-model parameter; whether a model accepts it is provider-defined. `low`, `high`, and `max` are accepted by the shipped model, and `none` disables thinking | provider reference; the exact Ollama Cloud tag is UNVERIFIED |
+| `reasoning_effort` | sent from `REASONING_EFFORT` only when non-empty (default `high`). It is a reasoning-model parameter; whether a model accepts it is provider-defined. `low`, `high`, and `max` are accepted by the shipped model, and `none` disables thinking | provider probe (2026-12-15): `POST https://ollama.com/api/show` for `deepseek-v4.1-flash:1214` returned HTTP 200 with thinking values `[false, "low", "high", "max"]` and default `"high"` |
 | Cloud-model features | structured outputs, log probabilities, and `tool_choice` are not supported by cloud models and the bot does not send them | provider reference; not re-probed on Ollama Cloud |
 | Web tools | `tools` carries `web_search` and `web_fetch` function schemas only when the base URL is Ollama-compatible and `WEB_TOOLS` is true; the loop allows four rounds, offers no tools on the fourth so the model must answer, executes at most three calls per round, and caps total tool output | `src/providers/openai_chat.py`, `src/web_tools.py` |
 | Image content | When a message carries images, the current user message becomes a content list of one `text` part followed by one `image_url` part per image, with the part's `url` field set to `data:<mime>;base64,<payload>`. History turns remain text-only | `src/message_builder.py`, `src/image_attachments.py` |
@@ -35,14 +35,19 @@ is not a contract.
 
 ### Default chat model (Ollama Cloud)
 
-The shipped default is `deepseek-v4.1-flash:1017` on `https://ollama.com/v1/`. Only these
+The shipped default is `deepseek-v4.1-flash:1214` on `https://ollama.com/v1/`. Only these
 facts are verified for it:
 
+- A provider probe on 2026-12-15 returned HTTP 200 from `GET https://ollama.com/v1/models`
+  and listed `deepseek-v4.1-flash:1214` and the family alias `deepseek-v4.1-flash`, with no
+  `shutdown_date` field. `POST https://ollama.com/api/show` with
+  `{"name":"deepseek-v4.1-flash:1214"}` returned HTTP 200 with `capabilities`
+  `["completion", "thinking", "tools", "vision"]`, `context_length` `1048576` under
+  `deepseek_v41`, thinking values `[false, "low", "high", "max"]` with default `"high"`,
+  and `modified_at` `2026-12-14T07:00:00-08:00`.
 - The Ollama library page (`https://ollama.com/library/deepseek-v4.1-flash`, accessed
   2026-11-23) lists a 1M-token context window and the capabilities vision, tools, and
-  thinking for `deepseek-v4.1-flash`. The page lists the tags
-  `deepseek-v4.1-flash:cloud` and `deepseek-v4.1-flash:1017-cloud`; the configured tag
-  `deepseek-v4.1-flash:1017` is not shown, so the exact tag is **UNVERIFIED**.
+  thinking for `deepseek-v4.1-flash`.
 - The library page does not publish a maximum output-token count. The 128,000 ceiling above
   is OpenAI-measured and is enforced by this bot for both providers; the default model's
   own limit is **UNVERIFIED**.
